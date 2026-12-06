@@ -76,9 +76,18 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var q = new URLSearchParams(location.hash.replace(/^#/, ''));
+  // Al volver de Google (inicio de sesión en la misma pestaña) el hash trae el permiso y el «state»
+  var vuelta = null;
+  if (q.get('access_token') || q.get('error')) {
+    var st = {}; try { st = JSON.parse(atob((q.get('state') || '').replace(/-/g, '+').replace(/_/g, '/'))); } catch (e) {}
+    vuelta = { token: q.get('access_token') || '', scope: q.get('scope') || '', error: q.get('error') || '', estado: st.k || '' };
+    q = new URLSearchParams({ n: st.n || '', c: st.c || '', u: st.u || '' });
+    history.replaceState(null, '', location.pathname + '#' + q.toString());   // el permiso no queda en la dirección ni en el historial
+  }
   var NUBE = q.get('n') || '', CODIGO = (q.get('c') || '').toUpperCase(), PEDIDA = (q.get('u') || '').toLowerCase();
   var esMovil = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-  var cliente = null, sondeo = null, ultimo = null, pidiendo = false;
+  var sondeo = null, ultimo = null;
+  var REGRESO = location.origin + location.pathname;
 
   function error(t) { $('pError').textContent = t || ''; }
   function mostrar(el, si) { $(el).classList.toggle('oculto', !si); }
@@ -137,20 +146,27 @@
   }
   function parar() { if (sondeo) clearTimeout(sondeo); sondeo = null; }
 
+  // Inicio de sesión de Google EN LA MISMA PESTAÑA (sin ventana emergente: no se pierde detrás de otras
+  // ventanas y funciona igual en el celular). Google vuelve aquí con el permiso en el hash.
   function pedirPermiso() {
-    if (!cliente || pidiendo) return;
     error('');
-    pidiendo = true;
-    // Con la cuenta pedida, Google la propone; sin ella, muestra la lista de cuentas
-    cliente.requestAccessToken({ prompt: PEDIDA ? '' : 'select_account' });
+    var clave = Math.random().toString(36).slice(2, 12);
+    try { sessionStorage.setItem('rec.fotos.estado', clave); } catch (e) {}
+    var state = btoa(JSON.stringify({ n: NUBE, c: CODIGO, u: PEDIDA, k: clave })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    var p = new URLSearchParams({ client_id: CLIENTE, redirect_uri: REGRESO, response_type: 'token', scope: ALCANCES,
+      include_granted_scopes: 'true', state: state, prompt: PEDIDA ? 'consent' : 'select_account consent' });
+    if (PEDIDA) p.set('login_hint', PEDIDA);
+    $('bElegir').disabled = true; $('bElegir').textContent = 'Abriendo Google…';
+    location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + p.toString();
   }
 
   function alRecibirToken(resp) {
-    pidiendo = false;
+    var esperado = ''; try { esperado = sessionStorage.getItem('rec.fotos.estado') || ''; sessionStorage.removeItem('rec.fotos.estado'); } catch (e) {}
     if (!resp || resp.error) { error(resp && resp.error === 'access_denied' ? 'No diste el permiso. Vuelve a tocar el botón y acepta ver las fotos que elijas.' : 'Google no dio el permiso (' + ((resp && resp.error) || 'sin respuesta') + '). Intenta otra vez.'); return; }
-    if (!google.accounts.oauth2.hasGrantedAllScopes(resp, SCOPE_FOTOS)) { error('Falta marcar la casilla «Ver fotos y videos seleccionados de Google Fotos». Vuelve a tocar el botón y márcala.'); return; }
+    if (esperado && resp.estado !== esperado) { error('La respuesta de Google no coincide con esta página. Vuelve a tocar el botón.'); return; }
+    if (String(resp.scope || '').split(' ').indexOf(SCOPE_FOTOS) < 0) { error('Falta marcar la casilla «Ver fotos y videos seleccionados de Google Fotos». Vuelve a tocar el botón y márcala.'); return; }
     $('bElegir').disabled = true; $('bElegir').textContent = 'Conectando con Recuerdos…';
-    nube('fotos_directo_iniciar', { token: resp.access_token }).then(function (r) {
+    nube('fotos_directo_iniciar', { token: resp.token }).then(function (r) {
       $('bElegir').disabled = false;
       pintar(r);
       if (r.fotos && r.fotos.estado === 'eligiendo' && r.picker) $('pMensaje').textContent = 'Listo el permiso. Ahora toca «Abrir Google Fotos y elegir».';
@@ -176,18 +192,12 @@
   $('bAbrir').addEventListener('click', abrirPicker);
   document.addEventListener('visibilitychange', function () { if (!document.hidden && ultimo && FINALES.indexOf(ultimo.estado) < 0) seguir(500); });
 
-  // Google Identity Services: el selector de cuentas oficial de Google (sirve con muchas cuentas abiertas)
-  window.alCargarGoogle = function () {
-    cliente = google.accounts.oauth2.initTokenClient({ client_id: CLIENTE, scope: ALCANCES, hint: PEDIDA || undefined, callback: alRecibirToken,
-      error_callback: function (e) { pidiendo = false; error(e && e.type === 'popup_closed' ? 'Se cerró la ventana de Google antes de terminar. Vuelve a tocar el botón.' : 'No se abrió la ventana de Google (' + ((e && e.type) || 'error') + '). Si tu navegador bloquea ventanas emergentes, permítelas para esta página.'); } });
-    $('bElegir').disabled = false;
-    if ($('bElegir').textContent === 'Cargando…') $('bElegir').textContent = 'Elegir cuenta y fotos';
-  };
-
+  $('bElegir').disabled = false;
+  $('bElegir').textContent = 'Elegir cuenta y fotos';
+  if (vuelta) alRecibirToken(vuelta);
   // si ya había una carga (volviste de Google Fotos o cerraste la página), se muestra el avance
-  nube('fotos_directo_estado').then(pintar).catch(function (e) { if (e.estado === 403) error(e.message); });
+  else nube('fotos_directo_estado').then(pintar).catch(function (e) { if (e.estado === 403) error(e.message); });
 })();
 </script>
-<script src="https://accounts.google.com/gsi/client" async defer onload="window.alCargarGoogle && alCargarGoogle()"></script>
 </body>
 </html>
