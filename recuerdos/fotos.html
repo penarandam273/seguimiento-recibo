@@ -62,7 +62,7 @@
   </div>
 
   <p class="chico error" id="pError" role="alert"></p>
-  <p class="chico tenue">Puedes cerrar esta página cuando quieras: la carga sigue sola en la nube de Recuerdos y la app muestra el avance.
+  <p class="chico tenue">La carga sigue sola en la nube de Recuerdos y la app muestra el avance. Para cargas grandes deja esta página abierta: renueva sola el permiso de Google cada hora.
     <a href="privacidad.html">Privacidad</a></p>
 </main>
 
@@ -86,7 +86,7 @@
   }
   var NUBE = q.get('n') || '', CODIGO = (q.get('c') || '').toUpperCase(), PEDIDA = (q.get('u') || '').toLowerCase();
   var esMovil = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-  var sondeo = null, ultimo = null;
+  var sondeo = null, ultimo = null, ultimoCuenta = '';
   var REGRESO = location.origin + location.pathname;
 
   function error(t) { $('pError').textContent = t || ''; }
@@ -110,6 +110,7 @@
   function pintar(r) {
     var f = r && r.fotos;
     if (!r || !r.cuenta) return;
+    ultimoCuenta = r.cuenta;
     mostrar('tEstado', true);
     $('sCuenta').textContent = r.cuenta;
     if (r.otra && r.pedida) $('pPedida').textContent = 'Elegiste ' + r.cuenta + ' (la app había pedido ' + r.pedida + '). Sigo con la que elegiste.';
@@ -125,6 +126,15 @@
     $('pDetalle').textContent = f.estado === 'cargando' && (c.subidas || f.ya_estaban || c.identicas)
       ? 'Nuevas en Claro drive: ' + (c.subidas || 0) + ' · ya las tenías: ' + ((f.ya_estaban || 0) + (c.identicas || 0)) : '';
     var renovar = !!f.renovar;
+    if (renovar && f.estado === 'cargando') {
+      var ultimaVez = 0; try { ultimaVez = Number(sessionStorage.getItem('rec.fotos.auto') || 0); } catch (e) {}
+      if (Date.now() - ultimaVez > 5 * 60000) {
+        try { sessionStorage.setItem('rec.fotos.auto', String(Date.now())); } catch (e) {}
+        $('pMensaje').textContent = 'Renovando el permiso de Google Fotos (dura una hora)…';
+        setTimeout(function () { pedirPermiso(true); }, 1500);
+        return;
+      }
+    }
     $('dAviso').textContent = f.alerta || '';
     mostrar('dAviso', !!f.alerta);
     mostrar('bAbrir', f.estado === 'eligiendo' && !!f.picker && !renovar);
@@ -148,20 +158,22 @@
 
   // Inicio de sesión de Google EN LA MISMA PESTAÑA (sin ventana emergente: no se pierde detrás de otras
   // ventanas y funciona igual en el celular). Google vuelve aquí con el permiso en el hash.
-  function pedirPermiso() {
+  function pedirPermiso(silencioso) {
     error('');
     var clave = Math.random().toString(36).slice(2, 12);
     try { sessionStorage.setItem('rec.fotos.estado', clave); } catch (e) {}
     var state = btoa(JSON.stringify({ n: NUBE, c: CODIGO, u: PEDIDA, k: clave })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     var p = new URLSearchParams({ client_id: CLIENTE, redirect_uri: REGRESO, response_type: 'token', scope: ALCANCES,
-      include_granted_scopes: 'true', state: state, prompt: PEDIDA ? 'consent' : 'select_account consent' });
-    if (PEDIDA) p.set('login_hint', PEDIDA);
+      include_granted_scopes: 'true', state: state, prompt: silencioso === true ? 'none' : PEDIDA ? 'consent' : 'select_account consent' });
+    var cuenta = (ultimoCuenta || PEDIDA);
+    if (cuenta) p.set('login_hint', cuenta);
     $('bElegir').disabled = true; $('bElegir').textContent = 'Abriendo Google…';
     location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + p.toString();
   }
 
   function alRecibirToken(resp) {
     var esperado = ''; try { esperado = sessionStorage.getItem('rec.fotos.estado') || ''; sessionStorage.removeItem('rec.fotos.estado'); } catch (e) {}
+    if (resp && /interaction_required|login_required|consent_required/.test(resp.error || '')) { error('Toca «Renovar permiso» para seguir cargando.'); nube('fotos_directo_estado').then(pintar).catch(function () {}); return; }
     if (!resp || resp.error) { error(resp && resp.error === 'access_denied' ? 'No diste el permiso. Vuelve a tocar el botón y acepta ver las fotos que elijas.' : 'Google no dio el permiso (' + ((resp && resp.error) || 'sin respuesta') + '). Intenta otra vez.'); return; }
     if (esperado && resp.estado !== esperado) { error('La respuesta de Google no coincide con esta página. Vuelve a tocar el botón.'); return; }
     if (String(resp.scope || '').split(' ').indexOf(SCOPE_FOTOS) < 0) { error('Falta marcar la casilla «Ver fotos y videos seleccionados de Google Fotos». Vuelve a tocar el botón y márcala.'); return; }
@@ -186,9 +198,9 @@
     seguir(4000);
   }
 
-  $('bElegir').addEventListener('click', pedirPermiso);
-  $('bRenovar').addEventListener('click', pedirPermiso);
-  $('bMas').addEventListener('click', pedirPermiso);
+  $('bElegir').addEventListener('click', function () { pedirPermiso(false); });
+  $('bRenovar').addEventListener('click', function () { pedirPermiso(false); });
+  $('bMas').addEventListener('click', function () { pedirPermiso(false); });
   $('bAbrir').addEventListener('click', abrirPicker);
   document.addEventListener('visibilitychange', function () { if (!document.hidden && ultimo && FINALES.indexOf(ultimo.estado) < 0) seguir(500); });
 
