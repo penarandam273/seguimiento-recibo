@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Recuerdos · Google Fotos</title>
+<style>
+  :root { --vino: #7b2d3b; --vino2: #5c1f2b; --crema: #fbf6ef; --tinta: #2a1d1f; --tenue: #7d6b6d; --verde: #2f7d4f; --rojo: #b3261e; --borde: #ead9cc; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: var(--crema); color: var(--tinta); line-height: 1.5; }
+  header { background: var(--vino); color: #fff; padding: 18px 20px; }
+  header h1 { margin: 0; font-size: 1.25rem; font-weight: 700; }
+  header p { margin: 4px 0 0; opacity: .85; font-size: .9rem; }
+  main { max-width: 560px; margin: 0 auto; padding: 18px 16px 40px; }
+  .tarjeta { background: #fff; border: 1px solid var(--borde); border-radius: 16px; padding: 16px; margin-bottom: 14px; }
+  .tarjeta h2 { margin: 0 0 6px; font-size: 1.05rem; color: var(--vino2); }
+  ol { margin: 6px 0 0; padding-left: 20px; }
+  li { margin: 3px 0; }
+  button { width: 100%; font: inherit; font-weight: 700; font-size: 1.02rem; border: 0; border-radius: 12px; padding: 14px 16px; cursor: pointer; margin-top: 10px; }
+  button.prim { background: var(--vino); color: #fff; }
+  button.sec { background: #f1e6dc; color: var(--vino2); }
+  button[disabled] { opacity: .55; cursor: default; }
+  .chico { font-size: .88rem; }
+  .tenue { color: var(--tenue); }
+  .cuenta { font-weight: 700; word-break: break-all; }
+  .barra { height: 10px; background: #f1e6dc; border-radius: 99px; overflow: hidden; margin-top: 10px; }
+  .barra i { display: block; height: 100%; width: 0; background: var(--vino); transition: width .4s; }
+  .ok { color: var(--verde); }
+  .error { color: var(--rojo); }
+  .aviso { background: #fff4e5; border: 1px solid #f3d2a7; border-radius: 12px; padding: 10px 12px; margin-top: 10px; }
+  .oculto { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📎 Recuerdos · Google Fotos</h1>
+  <p>Elige fotos de tu Google Fotos y Recuerdos las guarda en tu Claro drive.</p>
+</header>
+<main>
+  <div class="tarjeta" id="tPasos">
+    <h2>Cómo funciona</h2>
+    <ol class="chico">
+      <li>Toca <b>Elegir cuenta y fotos</b> y elige la cuenta de Google que tiene las fotos.</li>
+      <li>Acepta <b>«Ver fotos y videos seleccionados de Google Fotos»</b>. Recuerdos solo ve lo que tú elijas; nunca borra ni cambia nada.</li>
+      <li>Se abre Google Fotos: marca fotos o álbumes (hasta 2000 por vez) y toca <b>Listo</b>.</li>
+      <li>Vuelve aquí o a la app: verás «Cargando N de M…». Las que ya tenías no se repiten.</li>
+    </ol>
+    <p class="chico tenue" id="pPedida"></p>
+    <button class="prim" id="bElegir" disabled>Cargando…</button>
+  </div>
+
+  <div class="tarjeta oculto" id="tEstado">
+    <h2>Cuenta: <span class="cuenta" id="sCuenta"></span></h2>
+    <p id="pMensaje"></p>
+    <div class="barra oculto" id="dBarra"><i id="iBarra"></i></div>
+    <p class="chico tenue" id="pDetalle"></p>
+    <div class="aviso chico oculto" id="dAviso"></div>
+    <button class="prim oculto" id="bAbrir">Abrir Google Fotos y elegir</button>
+    <button class="prim oculto" id="bRenovar">Renovar permiso</button>
+    <button class="sec oculto" id="bMas">Elegir más fotos</button>
+  </div>
+
+  <p class="chico error" id="pError" role="alert"></p>
+  <p class="chico tenue">Puedes cerrar esta página cuando quieras: la carga sigue sola en la nube de Recuerdos y la app muestra el avance.
+    <a href="privacidad.html">Privacidad</a></p>
+</main>
+
+<script>
+'use strict';
+(function () {
+  var CLIENTE = '442980696606-pumq0b9vos8dgd9i307d10eigdns5sda.apps.googleusercontent.com';
+  var SCOPE_FOTOS = 'https://www.googleapis.com/auth/photospicker.mediaitems.readonly';
+  var ALCANCES = 'openid email ' + SCOPE_FOTOS;
+  var FINALES = ['listo', 'vencida', 'error'];
+
+  var $ = function (id) { return document.getElementById(id); };
+  var q = new URLSearchParams(location.hash.replace(/^#/, ''));
+  var NUBE = q.get('n') || '', CODIGO = (q.get('c') || '').toUpperCase(), PEDIDA = (q.get('u') || '').toLowerCase();
+  var esMovil = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  var cliente = null, sondeo = null, ultimo = null, pidiendo = false;
+
+  function error(t) { $('pError').textContent = t || ''; }
+  function mostrar(el, si) { $(el).classList.toggle('oculto', !si); }
+
+  // Solo se habla con una nube de Apps Script (/macros/s/<id>/exec): el permiso nunca sale para otro lado
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(NUBE) || !/^[A-Z0-9]{6,20}$/.test(CODIGO)) {
+    $('bElegir').textContent = 'Abre esta página desde la app Recuerdos';
+    error('Este enlace está incompleto. En la app Recuerdos ve a Cuentas y toca el clip 📎.');
+    return;
+  }
+  if (PEDIDA) $('pPedida').textContent = 'La app pidió la cuenta ' + PEDIDA + '. Si Google te muestra otra, elige esa en la lista.';
+
+  function nube(accion, datos) {
+    return fetch(NUBE, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow',
+      body: JSON.stringify(Object.assign({ accion: accion, codigo: CODIGO }, datos || {})) })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { if (j && j.error) { var e = new Error(j.error); e.estado = j.estado; throw e; } return j; });
+  }
+
+  function pintar(r) {
+    var f = r && r.fotos;
+    if (!r || !r.cuenta) return;
+    mostrar('tEstado', true);
+    $('sCuenta').textContent = r.cuenta;
+    if (r.otra && r.pedida) $('pPedida').textContent = 'Elegiste ' + r.cuenta + ' (la app había pedido ' + r.pedida + '). Sigo con la que elegiste.';
+    if (!f) { $('pMensaje').textContent = 'Todavía no hay una carga de esta cuenta.'; return; }
+    ultimo = f;
+    var fin = FINALES.indexOf(f.estado) >= 0;
+    $('pMensaje').textContent = f.mensaje || f.estado;
+    $('pMensaje').className = f.estado === 'listo' ? 'ok' : f.estado === 'error' ? 'error' : '';
+    var pct = f.total ? Math.round(100 * (f.hechas || 0) / f.total) : 0;
+    mostrar('dBarra', f.estado === 'cargando' || f.estado === 'listo');
+    $('iBarra').style.width = (f.estado === 'listo' ? 100 : pct) + '%';
+    var c = f.conteo || {};
+    $('pDetalle').textContent = f.estado === 'cargando' && (c.subidas || f.ya_estaban || c.identicas)
+      ? 'Nuevas en Claro drive: ' + (c.subidas || 0) + ' · ya las tenías: ' + ((f.ya_estaban || 0) + (c.identicas || 0)) : '';
+    var renovar = !!f.renovar;
+    $('dAviso').textContent = f.alerta || '';
+    mostrar('dAviso', !!f.alerta);
+    mostrar('bAbrir', f.estado === 'eligiendo' && !!f.picker && !renovar);
+    mostrar('bRenovar', renovar);
+    mostrar('bMas', fin);
+    mostrar('tPasos', !(f.estado === 'cargando' || f.estado === 'eligiendo') || renovar);
+    $('bElegir').textContent = renovar ? 'Renovar permiso' : fin ? 'Elegir más fotos' : 'Elegir cuenta y fotos';
+    if (fin) parar(); else seguir(f.estado === 'eligiendo' ? Math.max(3000, f.intervalo || 5000) : 6000);
+  }
+
+  function seguir(ms) {
+    parar();
+    sondeo = setTimeout(function () {
+      nube('fotos_directo_estado').then(pintar).catch(function (e) {
+        if (e.estado === 403) { error(e.message); parar(); return; }
+        error('Sin señal: sigo intentando…'); seguir(8000);
+      });
+    }, ms);
+  }
+  function parar() { if (sondeo) clearTimeout(sondeo); sondeo = null; }
+
+  function pedirPermiso() {
+    if (!cliente || pidiendo) return;
+    error('');
+    pidiendo = true;
+    // Con la cuenta pedida, Google la propone; sin ella, muestra la lista de cuentas
+    cliente.requestAccessToken({ prompt: PEDIDA ? '' : 'select_account' });
+  }
+
+  function alRecibirToken(resp) {
+    pidiendo = false;
+    if (!resp || resp.error) { error(resp && resp.error === 'access_denied' ? 'No diste el permiso. Vuelve a tocar el botón y acepta ver las fotos que elijas.' : 'Google no dio el permiso (' + ((resp && resp.error) || 'sin respuesta') + '). Intenta otra vez.'); return; }
+    if (!google.accounts.oauth2.hasGrantedAllScopes(resp, SCOPE_FOTOS)) { error('Falta marcar la casilla «Ver fotos y videos seleccionados de Google Fotos». Vuelve a tocar el botón y márcala.'); return; }
+    $('bElegir').disabled = true; $('bElegir').textContent = 'Conectando con Recuerdos…';
+    nube('fotos_directo_iniciar', { token: resp.access_token }).then(function (r) {
+      $('bElegir').disabled = false;
+      pintar(r);
+      if (r.fotos && r.fotos.estado === 'eligiendo' && r.picker) $('pMensaje').textContent = 'Listo el permiso. Ahora toca «Abrir Google Fotos y elegir».';
+    }).catch(function (e) {
+      $('bElegir').disabled = false; $('bElegir').textContent = 'Elegir cuenta y fotos';
+      error(e.message || 'No pude hablar con la nube de Recuerdos.');
+    });
+  }
+
+  function abrirPicker() {
+    if (!ultimo || !ultimo.picker) return;
+    // en el computador se cierra sola al tocar «Listo»; en el celular puede abrir la app de Google Fotos
+    var url = ultimo.picker + (esMovil ? '' : '/autoclose');
+    var w = window.open(url, '_blank');
+    if (!w) location.href = url;
+    $('pMensaje').textContent = 'Elige las fotos en Google Fotos y toca «Listo». Aquí verás cuando empiece a cargar.';
+    seguir(4000);
+  }
+
+  $('bElegir').addEventListener('click', pedirPermiso);
+  $('bRenovar').addEventListener('click', pedirPermiso);
+  $('bMas').addEventListener('click', pedirPermiso);
+  $('bAbrir').addEventListener('click', abrirPicker);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && ultimo && FINALES.indexOf(ultimo.estado) < 0) seguir(500); });
+
+  // Google Identity Services: el selector de cuentas oficial de Google (sirve con muchas cuentas abiertas)
+  window.alCargarGoogle = function () {
+    cliente = google.accounts.oauth2.initTokenClient({ client_id: CLIENTE, scope: ALCANCES, hint: PEDIDA || undefined, callback: alRecibirToken,
+      error_callback: function (e) { pidiendo = false; error(e && e.type === 'popup_closed' ? 'Se cerró la ventana de Google antes de terminar. Vuelve a tocar el botón.' : 'No se abrió la ventana de Google (' + ((e && e.type) || 'error') + '). Si tu navegador bloquea ventanas emergentes, permítelas para esta página.'); } });
+    $('bElegir').disabled = false;
+    if ($('bElegir').textContent === 'Cargando…') $('bElegir').textContent = 'Elegir cuenta y fotos';
+  };
+
+  // si ya había una carga (volviste de Google Fotos o cerraste la página), se muestra el avance
+  nube('fotos_directo_estado').then(pintar).catch(function (e) { if (e.estado === 403) error(e.message); });
+})();
+</script>
+<script src="https://accounts.google.com/gsi/client" async defer onload="window.alCargarGoogle && alCargarGoogle()"></script>
+</body>
+</html>
