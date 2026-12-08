@@ -62,7 +62,7 @@
   </div>
 
   <p class="chico error" id="pError" role="alert"></p>
-  <p class="chico tenue">La carga sigue sola en la nube de Recuerdos y la app muestra el avance. Para cargas grandes deja esta página abierta: renueva sola el permiso de Google cada hora.
+  <p class="chico tenue">Mientras esta página esté abierta, ayuda a cargar (más rápido) y renueva sola el permiso de Google cada hora: para cargas grandes déjala abierta. Si la cierras, la nube sigue sola, más despacio, y la app muestra el avance.
     <a href="privacidad.html">Privacidad</a></p>
 </main>
 
@@ -87,6 +87,9 @@
   var NUBE = q.get('n') || '', CODIGO = (q.get('c') || '').toUpperCase(), PEDIDA = (q.get('u') || '').toLowerCase();
   var esMovil = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
   var sondeo = null, ultimo = null, ultimoCuenta = '';
+  // Mientras la carga está «cargando», ESTA página le pide a la nube tandas de trabajo (fotos_directo_trabajar):
+  // así no se gastan los 90 minutos diarios que Google da a los disparadores. Una llamada a la vez.
+  var tareaTrabajo = null, trabajando = false;
   var REGRESO = location.origin + location.pathname;
 
   function error(t) { $('pError').textContent = t || ''; }
@@ -117,7 +120,9 @@
     if (!f) { $('pMensaje').textContent = 'Todavía no hay una carga de esta cuenta.'; return; }
     ultimo = f;
     var fin = FINALES.indexOf(f.estado) >= 0;
-    $('pMensaje').textContent = f.mensaje || f.estado;
+    $('pMensaje').textContent = f.estado === 'cargando' && !f.renovar
+      ? 'Cargando ' + (f.hechas || 0) + ' de ' + (f.total || 0) + '… (esta página está ayudando a cargar: déjala abierta)'
+      : (f.mensaje || f.estado);
     $('pMensaje').className = f.estado === 'listo' ? 'ok' : f.estado === 'error' ? 'error' : '';
     var pct = f.total ? Math.round(100 * (f.hechas || 0) / f.total) : 0;
     mostrar('dBarra', f.estado === 'cargando' || f.estado === 'listo');
@@ -142,14 +147,39 @@
     mostrar('bMas', fin);
     mostrar('tPasos', !(f.estado === 'cargando' || f.estado === 'eligiendo') || renovar);
     $('bElegir').textContent = renovar ? 'Renovar permiso' : fin ? 'Elegir más fotos' : 'Elegir cuenta y fotos';
-    if (fin) parar(); else seguir(f.estado === 'eligiendo' ? Math.max(3000, f.intervalo || 5000) : 6000);
+    if (fin) { parar(); pararTrabajo(); }
+    else { seguir(f.estado === 'eligiendo' ? Math.max(3000, f.intervalo || 5000) : 6000); asegurarTrabajo(1000); }
+  }
+
+  // ---- la página ayuda a cargar: una tanda, espera ~2 s, otra tanda… (si la nube está ocupada, ~20 s) ----
+  function debeTrabajar() { return !!(ultimo && ultimo.estado === 'cargando' && !ultimo.renovar); }
+  function asegurarTrabajo(ms) {
+    if (!debeTrabajar() || trabajando || tareaTrabajo) return;
+    tareaTrabajo = setTimeout(trabajarYa, ms);
+  }
+  function pararTrabajo() { if (tareaTrabajo) clearTimeout(tareaTrabajo); tareaTrabajo = null; }
+  function trabajarYa() {
+    tareaTrabajo = null;
+    if (!debeTrabajar() || trabajando) return;
+    trabajando = true;
+    nube('fotos_directo_trabajar').then(function (r) {
+      if (/^Sin señal/.test($('pError').textContent)) error('');
+      if (r && r.fotos) pintar(r);   // con «trabajando» puesto: pintar no programa otra tanda
+      trabajando = false;
+      asegurarTrabajo(r && r.ocupado ? 20000 : (r && r.pausa) || 2000);
+    }, function (e) {
+      trabajando = false;
+      if (e.estado === 403) { error(e.message); parar(); pararTrabajo(); return; }
+      error('Sin señal: sigo intentando…');
+      asegurarTrabajo(20000);
+    });
   }
 
   function seguir(ms) {
     parar();
     sondeo = setTimeout(function () {
       nube('fotos_directo_estado').then(pintar).catch(function (e) {
-        if (e.estado === 403) { error(e.message); parar(); return; }
+        if (e.estado === 403) { error(e.message); parar(); pararTrabajo(); return; }
         error('Sin señal: sigo intentando…'); seguir(8000);
       });
     }, ms);
