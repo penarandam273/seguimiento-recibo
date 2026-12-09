@@ -1973,14 +1973,16 @@ function agrupar(rows, key){
   return [...m.values()];
 }
 function tablaOps(rows){
-  const g = agrupar(rows, 'operador').sort((a, b) => b.n - a.n || a.k.localeCompare(b.k, 'es'));
+  const g0 = agrupar(rows, 'operador'), vac = g0.find(o => o.k === '(sin dato)');
+  const g = g0.filter(o => o !== vac).sort((a, b) => b.n - a.n || a.k.localeCompare(b.k, 'es')).concat(vac ? [Object.assign({}, vac, {k: '(sin recibidor registrado)', vacio: true})] : []);
   $('#tbOps').innerHTML = g.length ? '<table class="t"><thead><tr><th>Operador</th><th class="n">Conf.</th><th class="n">Novedad</th><th>Conformidad</th></tr></thead><tbody>' +
-    g.map(o => { const v = o.ok + o.nov, p = v ? pct(o.ok, v) : null; return '<tr><td>' + esc(o.k) + '</td><td class="n">' + o.n + '</td><td class="n">' + o.nov + '</td><td><div class="mbar"><b><i style="width:' + (p ?? 0) + '%"></i></b><span>' + (p == null ? '–' : p + '%') + '</span></div></td></tr>'; }).join('') + '</tbody></table>' : '<p class="note">Sin datos.</p>';
+    g.map(o => { const v = o.ok + o.nov, p = v ? pct(o.ok, v) : null; return '<tr' + (o.vacio ? ' style="color:var(--muted,#8a94a3);font-style:italic"' : '') + '><td>' + esc(o.k) + '</td><td class="n">' + o.n + '</td><td class="n">' + o.nov + '</td><td><div class="mbar"><b><i style="width:' + (p ?? 0) + '%"></i></b><span>' + (p == null ? '–' : p + '%') + '</span></div></td></tr>'; }).join('') + '</tbody></table>' : '<p class="note">Sin datos.</p>';
 }
 function tablaProvs(rows){
-  const g = agrupar(rows, 'proveedor').sort((a, b) => b.nov - a.nov || b.n - a.n).slice(0, 10);
+  const g0 = agrupar(rows, 'proveedor'), vac = g0.find(o => o.k === '(sin dato)');
+  const g = g0.filter(o => o !== vac).sort((a, b) => b.nov - a.nov || b.n - a.n).slice(0, 10).concat(vac ? [Object.assign({}, vac, {k: '(sin proveedor registrado)', vacio: true})] : []);
   $('#tbProvs').innerHTML = g.length ? '<table class="t"><thead><tr><th>Proveedor</th><th class="n">Conf.</th><th class="n">Novedad</th><th class="n">% novedad</th></tr></thead><tbody>' +
-    g.map(o => '<tr><td>' + esc(o.k) + '</td><td class="n">' + o.n + '</td><td class="n">' + (o.nov ? '<b style="color:var(--bad)">' + o.nov + '</b>' : 0) + '</td><td class="n">' + ((o.ok + o.nov) ? pct(o.nov, o.ok + o.nov) + '%' : '–') + '</td></tr>').join('') + '</tbody></table>' : '<p class="note">Sin datos.</p>';
+    g.map(o => '<tr' + (o.vacio ? ' style="color:var(--muted,#8a94a3);font-style:italic"' : '') + '><td>' + esc(o.k) + '</td><td class="n">' + o.n + '</td><td class="n">' + (o.nov ? '<b style="color:var(--bad)">' + o.nov + '</b>' : 0) + '</td><td class="n">' + ((o.ok + o.nov) ? pct(o.nov, o.ok + o.nov) + '%' : '–') + '</td></tr>').join('') + '</tbody></table>' : '<p class="note">Sin datos.</p>';
 }
 function tablaHist(fs){
   const list = activas().filter(p => !fs || isoWeek(p.fecha) === fs || p.filas.some(f => isoWeek(f.fecha || p.fecha) === fs));
@@ -2418,7 +2420,9 @@ async function xlsHistorico(rowsIn, meta){
   const grupo = (nombre, key, titulo, ordenNov) => {
     const w = wb.addWorksheet(nombre);
     w.columns = [{header:titulo, key:'k', width:28}, {header:'Conferencias', key:'n', width:13}, {header:'Conformes', key:'ok', width:11}, {header:'Con novedad', key:'nov', width:12}, {header:'% conformidad', key:'p', width:14}];
-    agrupar(rows, key).sort((a, b) => ordenNov ? (b.nov - a.nov || b.n - a.n) : b.n - a.n).forEach(o => w.addRow({...o, p: (o.ok + o.nov) ? o.ok / (o.ok + o.nov) : null}));
+    const g = agrupar(rows, key), vac = g.find(o => o.k === '(sin dato)');
+    g.filter(o => o !== vac).sort((a, b) => ordenNov ? (b.nov - a.nov || b.n - a.n) : b.n - a.n).forEach(o => w.addRow({...o, p: (o.ok + o.nov) ? o.ok / (o.ok + o.nov) : null}));
+    if (vac) { w.addRow({}); const f = w.addRow({...vac, k: key === 'proveedor' ? '(sin proveedor registrado)' : key === 'operador' ? '(sin recibidor registrado)' : '(sin dato)', p: (vac.ok + vac.nov) ? vac.ok / (vac.ok + vac.nov) : null}); f.font = {italic:true, color:{argb:'FF8A94A3'}}; }
     w.getColumn('p').numFmt = '0%'; styleHead(w);
   };
   grupo('Por operador', 'operador', 'Operador de recibo', false);
@@ -2492,13 +2496,16 @@ async function xlsHistorico(rowsIn, meta){
   // gráficos (imágenes)
   const crits = I.crits.map((x, i) => ({l: x.c.t, v: x.nc, txt: x.nc + (x.ver ? ' (' + pct(x.nc, x.ver) + '%)' : ''), i})).sort((a, b) => b.v - a.v);
   const COL = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300'];
-  const provs = agrupar(rows, 'proveedor').filter(o => o.nov).sort((a, b) => b.nov - a.nov || b.n - a.n).slice(0, 8).map(o => ({l: o.k, v: o.nov, txt: o.nov + ' de ' + o.n}));
-  const ops = agrupar(rows, 'operador').map(o => { const v = o.ok + o.nov; return {l: o.k, v: v ? Math.round(o.ok * 100 / v) : 0, txt: (v ? Math.round(o.ok * 100 / v) + '%' : '–') + ' · ' + o.n + ' conf.'}; }).sort((a, b) => b.v - a.v).slice(0, 8);
+  // Las conferencias sin proveedor o sin recibidor NO entran en los gráficos: van aparte, en su propia línea.
+  const provsAll = agrupar(rows, 'proveedor'), opsAll = agrupar(rows, 'operador');
+  const sinProv = provsAll.find(o => o.k === '(sin dato)'), sinOp = opsAll.find(o => o.k === '(sin dato)');
+  const provs = provsAll.filter(o => o.nov && o.k !== '(sin dato)').sort((a, b) => b.nov - a.nov || b.n - a.n).slice(0, 8).map(o => ({l: o.k, v: o.nov, txt: o.nov + ' de ' + o.n}));
+  const ops = opsAll.filter(o => o.k !== '(sin dato)').map(o => { const v = o.ok + o.nov; return {l: o.k, v: v ? Math.round(o.ok * 100 / v) : 0, txt: (v ? Math.round(o.ok * 100 / v) + '%' : '–') + ' · ' + o.n + ' conf.'}; }).sort((a, b) => b.v - a.v).slice(0, 8);
   const graf = [
     graficoSemanas(rows),
     graficoBarrasH('Novedades por criterio', 'Veces marcado No cumple o Diferencia (% sobre lo verificado)', crits, it => COL[it.i]),
-    graficoBarrasH('Proveedores con más novedades', 'Conferencias con novedad de cada proveedor', provs, () => '#B3261E'),
-    graficoBarrasH('Conformidad por operador de recibo', '% de conferencias sin novedad', ops, it => it.v >= 90 ? '#1C7448' : it.v >= 70 ? '#eda100' : '#B3261E')
+    graficoBarrasH('Proveedores con más novedades', 'Conferencias con novedad de cada proveedor' + (sinProv ? ' · aparte: ' + sinProv.n + ' sin proveedor (' + sinProv.nov + ' con novedad)' : ''), provs, () => '#B3261E'),
+    graficoBarrasH('Conformidad por operador de recibo', '% de conferencias sin novedad' + (sinOp ? ' · aparte: ' + sinOp.n + ' sin recibidor' : ''), ops, it => it.v >= 90 ? '#1C7448' : it.v >= 70 ? '#eda100' : '#B3261E')
   ];
   for (let i = 0; i < graf.length; i++) {
     const g = graf[i], id = wb.addImage({base64: g.data, extension:'png'});
