@@ -115,9 +115,12 @@ Deno.serve(async (req) => {
   if (accion === "cambios") {
     const desde = typeof b.desde === "string" && !isNaN(Date.parse(b.desde)) ? b.desde : "1970-01-01T00:00:00Z";
     const ahora = new Date().toISOString();
+    const salto = Number.isInteger(b.salto) && b.salto > 0 && b.salto < 1000000 ? b.salto : 0;
     const { data, error } = await sb.from("recibo_docs")
       .select("coleccion,id,datos,version,borrado,actualizado_en")
-      .gt("actualizado_en", desde).order("actualizado_en", { ascending: true }).limit(2000);
+      .gt("actualizado_en", desde).order("actualizado_en", { ascending: true }).order("id", { ascending: true })
+      // de a 1000 (el tope real de Supabase) y con "salto" para pasar filas guardadas en el mismo instante
+      .range(salto, salto + 999);
     if (error) return json({ error: "No se pudo leer" }, 500);
     // Las fotos no viajan aquí (pesan): solo se avisa que existen; se piden con "obtener".
     const docs = (data || []).map((d) => d.coleccion === "fotos" ? { ...d, datos: { pid: (d.datos as Record<string, unknown>)?.pid ?? null } } : d);

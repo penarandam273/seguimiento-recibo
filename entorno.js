@@ -185,30 +185,45 @@
     if (completo) emitir(d.coleccion, d.id, previo && !previo.borrado ? 'modified' : 'added', d.datos);
   }
 
-  let consultando = false;
+  let consultando = false, atascoHasta = 0;
   async function traerCambios() {
     if (consultando || navigator.onLine === false) return;
     consultando = true;
     try {
-      // 3 s de margen por si dos equipos guardan casi al mismo tiempo (los repetidos se ignoran por versión)
-      const pedir = desde ? new Date(Date.parse(desde) - 3000).toISOString() : null;
+      // La nube entrega como máximo 1000 filas por consulta (tope de Supabase), aunque se pidan 2000. Antes, al
+      // recibir 1000 la página creía que ya tenía todo y los demás artículos del catálogo nunca llegaban (por eso
+      // un SAP que sí existía no se encontraba). Ahora sigue pidiendo páginas hasta recibir menos de 1000.
+      if (ls.get('resincronizado', 0) < 1) { desde = null; ls.set('resincronizado', 1); }   // una vez: bajar todo de nuevo
+      if (Date.now() < atascoHasta) return;   // si se atascó, espera 10 min para no gastar la cuota de la nube
       if (NUBE_GOOGLE) {
         // Pregunta barata: un solo número. Si no cambió, no se baja nada.
         const p = await llamar('ping');
-        if (contadorGoogle !== null && p.v === contadorGoogle) return;
-        const r = await llamar('cambios', { desde: pedir });
-        (r.docs || []).forEach(aplicar);
-        if (r.docs && r.docs.length >= 2000) desde = r.docs[r.docs.length - 1].actualizado_en;
-        else { desde = r.ahora; contadorGoogle = p.v; }
-        guardarCopia();
+        if (contadorGoogle !== null && p.v === contadorGoogle && desde) return;
+        if (await traerPaginas()) contadorGoogle = p.v; else atascoHasta = Date.now() + 600000;
         return;
       }
-      const r = await llamar('cambios', { desde: pedir });
-      (r.docs || []).forEach(aplicar);
-      if (r.docs && r.docs.length >= 2000) desde = r.docs[r.docs.length - 1].actualizado_en;
-      else desde = r.ahora;
-      guardarCopia();
+      if (!(await traerPaginas())) atascoHasta = Date.now() + 600000;
     } finally { consultando = false; }
+  }
+  // Baja páginas seguidas (hasta 30 de una vez); devuelve true si quedó al día
+  async function traerPaginas() {
+    let salto = 0, previo = null;
+    for (let vuelta = 0; vuelta < 30; vuelta++) {
+      // 3 s de margen por si dos equipos guardan casi al mismo tiempo (los repetidos se ignoran por versión)
+      const pedir = desde ? new Date(Date.parse(desde) - 3000).toISOString() : null;
+      const r = await llamar('cambios', salto ? { desde: pedir, salto } : { desde: pedir });
+      const docs = r.docs || [];
+      docs.forEach(aplicar);
+      if (docs.length < 1000) { desde = r.ahora; guardarCopia(); return true; }
+      const primero = docs[0].coleccion + '/' + docs[0].id, ultimo = docs[docs.length - 1].actualizado_en;
+      if (salto && primero === previo) break;            // la nube todavía no entiende "salto": se sigue en la próxima vuelta
+      previo = primero;
+      if (ultimo !== desde) { desde = ultimo; salto = 0; }  // página llena: seguir desde la última fecha
+      else salto += docs.length;                          // más de 1000 guardados en el mismo instante: pasar con "salto"
+      guardarCopia();
+    }
+    guardarCopia();
+    return false;
   }
 
   let reloj = null;

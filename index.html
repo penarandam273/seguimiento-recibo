@@ -899,6 +899,18 @@ const up = s => String(s || '').trim().replace(/\s+/g, ' ').toLocaleUpperCase('e
 const normSap = v => { let t = String(v || '').replace(/\s+/g, ''); if (/^\d{6,}$/.test(t) && /^0+$/.test(t.slice(0, -5))) t = t.slice(-5); return t; };
 const sapKey = v => { const t = normSap(v); return /^\d+$/.test(t) ? t.replace(/^0+(?=\d)/, '') : t.toLowerCase(); };
 function findArt(v){ const t = normSap(v); if (!t) return null; if (S.art[t]) return S.art[t]; const k = sapKey(t); return Object.values(S.art).find(a => sapKey(a.sap) === k) || null; }
+// Busca un artículo directo en la nube por su SAP (con y sin ceros a la izquierda) y lo guarda en este teléfono.
+async function buscarArtNube(v){
+  const t = normSap(v), k = sapKey(v); if (!t || !S.db) return null;
+  const ids = [...new Set([v.trim(), t, k, ...(/^\d+$/.test(k) ? [5, 6, 7, 8, 9, 10].map(n => k.padStart(n, '0')) : [])].filter(Boolean))];
+  for (const sap of ids) {
+    try {
+      const s = await S.db.doc('articulos/' + sapId(sap)).get();
+      if (s.exists) { const d = s.data(); if (d && d.sap) { const a = {sap: d.sap, desc: d.desc || '', prov: d.prov || '', cat: d.cat || '', actualizado: d.actualizado || 0}; S.art[d.sap] = a; guardarArtLocal(); return a; } }
+    } catch { return null; }
+  }
+  return null;
+}
 function catDe(nombre){ const k = low(nombre); return k ? S.listas.categorias.find(c => low(c.n) === k) : null; }
 const esCrit = nombre => { const c = catDe(nombre); return !!(c && c.c); };
 function pasaCat(f, sel){ if (!sel) return true; if (sel === '__crit') return esCrit(f.categoria); return low(f.categoria) === low(sel); }
@@ -2763,7 +2775,16 @@ function bind(){
   });
   $('#edEtiqueta').addEventListener('input', checkEti);
   $('#edEtiqueta').addEventListener('focus', e => { const el = e.target; setTimeout(() => { try { el.setSelectionRange(el.value.length, el.value.length); } catch {} }, 0); });
-  $('#edSap').addEventListener('input', e => { const v = e.target.value.trim(); const a = v.length >= 3 ? findArt(v) : null; if (a) autoLlenar(a, 'sap'); });
+  $('#edSap').addEventListener('input', e => {
+    const v = e.target.value.trim(); const a = v.length >= 3 ? findArt(v) : null;
+    if (a) { autoLlenar(a, 'sap'); return; }
+    // no está en el catálogo de este teléfono: se pregunta a la nube (por si no alcanzó a bajar)
+    clearTimeout(S.tSapNube);
+    if (v.length >= 3 && S.db && navigator.onLine !== false) S.tSapNube = setTimeout(async () => {
+      const b = await buscarArtNube(v);
+      if (b && $('#edSap').value.trim() === v) { autoLlenar(b, 'sap'); const h = $('#edHint'); h.textContent = 'Artículo ' + b.sap + ' encontrado en la nube y agregado al catálogo de este teléfono.'; h.hidden = false; }
+    }, 600);
+  });
   $('#edSap').addEventListener('change', e => { const v = normSap(e.target.value); if (v !== e.target.value) e.target.value = v; });
   $('#edDesc').addEventListener('change', e => { const k = low(e.target.value); if (!k) return; const a = Object.values(S.art).find(x => low(x.desc) === k); if (a) autoLlenar(a, 'desc'); });
   $('#edCat').addEventListener('input', marcarCrit);
