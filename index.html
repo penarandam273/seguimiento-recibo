@@ -507,6 +507,7 @@ details>div{display:flex;flex-direction:column;gap:10px;margin-top:8px}
       <p class="drvTxt" id="drvTxt" role="status"></p>
       <div class="actions">
         <button type="button" class="btn primary" id="drvSubir">Actualizar Drive ahora</button>
+        <button type="button" class="btn" id="drvReparar" hidden>Reparar nombres y datos</button>
         <a class="btn" id="drvAbrir" href="https://drive.google.com/drive/folders/1FXRhzXK_yKPMdR3s_E5ScwQgDdN89YL0" target="_blank" rel="noopener">Abrir carpeta</a>
         <a class="btn" id="drvWa" target="_blank" rel="noopener">Enviar por WhatsApp</a>
       </div>
@@ -1224,6 +1225,7 @@ async function onRemote(snap){
   }
   if (changed) { if (!S.cur || !S.pl.has(S.cur)) { const a = delDia()[0]; S.cur = a ? a.id : null; } renderAll(); }
   status();
+  if (S.firstSnap) repararSiToca();
 }
 function cleanPl(pl){
   const o = {};
@@ -2515,17 +2517,110 @@ async function xlsHistorico(rowsIn, meta){
   return {blob: new Blob([buf]), name: meta ? meta.nombre : 'Historico_recibo_' + (fs || 'todo') + (S.tCat ? '_' + (S.tCat === '__crit' ? 'criticos' : S.tCat.replace(/[^A-Za-z0-9áéíóúñÁÉÍÓÚÑ]+/g, '_')) : '') + '.xlsx'};
 }
 
+
+// ---------- reparación de datos (solo Luis) ----------
+// Unifica los nombres de recibidores, proveedores y auditores, llena el proveedor, la descripción, la categoría
+// y el SAP que falten desde el catálogo de artículos, y vuelve a generar en Drive el archivo maestro, las semanas
+// y los PDF de las planillas. Corre sola una vez cuando Luis entra (REPARACION) y se puede repetir con el botón.
+const REPARACION = 1;
+const clave = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/ñ/g, 'n')
+  .replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+// para proveedores: la razón social (SAS, S.A., LTDA…) no cambia la empresa
+const claveEmp = s => clave(s).replace(/\b(s a s|sas|s a|sa|ltda|ltd|lta|s en c|y cia|cia)\b/g, ' ').replace(/\s+/g, ' ').trim();
+function distancia(a, b){
+  if (a === b) return 0; if (Math.abs(a.length - b.length) > 2) return 9;
+  let prev = Array.from({length: b.length + 1}, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+const titulo = s => String(s || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('es-CO').replace(/(^|\s)(\S)/g, (m, a, b) => a + b.toLocaleUpperCase('es-CO'));
+// Busca el nombre "bueno" de un valor dentro de un universo ordenado por prioridad (lista de Ajustes primero,
+// luego los más usados). Igual sin tildes ni mayúsculas → ese; si uno empieza con el otro (nombre cortado) → el
+// más largo; si difiere en 1 letra (o 2 en nombres largos) → ese.
+function canonico(v, universo, fk, nLista){
+  const k = fk(v); if (!k) return '';
+  const vistos = new Set();   // cada nombre una sola vez (el primero manda)
+  const U = universo.map((x, i) => ({x, i, k: fk(x)})).filter(o => o.k && !vistos.has(o.k) && vistos.add(o.k));
+  const igual = U.find(u => u.k === k), yo = igual ? igual.i : Infinity;
+  if (igual && igual.i < (nLista || 0)) return igual.x;                       // está en la lista de Ajustes
+  const pre = U.filter(u => k.length >= 5 && u.k.length > k.length && u.k.startsWith(k));
+  if (pre.length === 1) return pre[0].x;                                    // nombre cortado → el completo
+  const cerca = U.filter(u => u.i < yo && u.k !== k && (d => d === 1 || (d === 2 && k.length >= 15))(distancia(k, u.k)));
+  if (cerca.length === 1) return cerca[0].x;                                // error de una letra → el más usado
+  return igual ? igual.x : null;                                            // misma palabra: la forma más usada
+}
+function universoDe(lista, valores){
+  const cuenta = new Map(); for (const v of valores) { const t = String(v || '').trim(); if (t) cuenta.set(t, (cuenta.get(t) || 0) + 1); }
+  const otros = [...cuenta.entries()].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length).map(e => e[0]);
+  return [...lista, ...otros];
+}
+async function repararDatos(manual){
+  if (!esAdmin()) { if (manual) toast('Solo el administrador puede reparar los datos'); return null; }
+  const pls = activas(); if (!pls.length) return null;
+  const filas = pls.flatMap(p => p.filas);
+  const R = {recibidor: 0, proveedor: 0, llenos: 0, auditor: 0, sap: 0};
+  // auditores: el nombre bien escrito (cada palabra con mayúscula)
+  const audU = universoDe([], pls.map(p => p.auditor && p.auditor.nombre)).map(titulo);
+  // recibidores y proveedores: la lista de Ajustes manda; después, el nombre más usado
+  const recU = universoDe(S.listas.recibidores, filas.map(f => f.operador));
+  // la lista de proveedores se llena sola con lo que se escribe (trae errores): aquí manda el nombre más usado
+  const provU = universoDe([], filas.map(f => f.proveedor).concat(Object.values(S.art).map(a => a.prov), S.listas.proveedores));
+  // proveedor más usado por cada SAP (para llenar los vacíos cuando el catálogo no lo tiene)
+  const provSap = new Map();
+  for (const f of filas) if (f.sap && f.proveedor) { const k = sapKey(f.sap), m = provSap.get(k) || new Map(); m.set(f.proveedor, (m.get(f.proveedor) || 0) + 1); provSap.set(k, m); }
+  const masUsado = m => m ? [...m.entries()].sort((a, b) => b[1] - a[1])[0][0] : '';
+  const porDesc = new Map(); for (const a of Object.values(S.art)) { const k = clave(a.desc); if (!k) continue; porDesc.set(k, porDesc.has(k) ? null : a); }
+  for (const p of pls) {
+    let ch = false;
+    const an = (p.auditor && p.auditor.nombre || '').trim();
+    if (an) { const c = canonico(an, audU, clave, 0) || titulo(an); if (c !== p.auditor.nombre) { p.auditor = Object.assign({}, p.auditor, {nombre: c}); R.auditor++; ch = true; } }
+    for (const f of p.filas) {
+      if (f.operador) { const c = canonico(f.operador, recU, clave, S.listas.recibidores.length) || f.operador.trim(); if (c !== f.operador) { f.operador = c; R.recibidor++; ch = true; } }
+      if (!f.sap && f.descripcion) { const a = porDesc.get(clave(f.descripcion)); if (a) { f.sap = a.sap; R.sap++; ch = true; } }
+      const art = f.sap ? findArt(f.sap) : null;
+      if (!f.proveedor) { const v = (art && art.prov) || (f.sap ? masUsado(provSap.get(sapKey(f.sap))) : ''); if (v) { f.proveedor = up(v); R.llenos++; ch = true; } }
+      if (!f.descripcion && art && art.desc) { f.descripcion = art.desc; R.llenos++; ch = true; }
+      if (!f.categoria && art && art.cat) { f.categoria = art.cat; R.llenos++; ch = true; }
+      if (f.proveedor) { const c = up(canonico(f.proveedor, provU, claveEmp, 0) || f.proveedor); if (c !== f.proveedor) { f.proveedor = c; R.proveedor++; ch = true; } }
+    }
+    if (ch) await savePl(p, true);
+  }
+  // el catálogo también queda con el proveedor unificado
+  for (const a of Object.values(S.art)) if (a.prov) { const c = up(canonico(a.prov, provU, claveEmp, 0) || a.prov); if (c !== a.prov) putArt(Object.assign({}, a, {prov: c, actualizado: Date.now()})); }
+  // la lista de proveedores sin repetidos (misma empresa escrita distinto)
+  const vistos = new Set(), limpia = [];
+  for (const v of S.listas.proveedores) { const c = up(canonico(v, provU, claveEmp, 0) || v), k = claveEmp(c); if (!vistos.has(k)) { vistos.add(k); limpia.push(c); } }
+  if (limpia.join('|') !== S.listas.proveedores.join('|')) { S.listas.proveedores = limpia; guardarListas(); }
+  lsSet('rc_reparado', REPARACION);
+  const total = R.recibidor + R.proveedor + R.llenos + R.auditor + R.sap;
+  if (total) { scheduleSync(); renderAll(); }
+  const txt = total ? 'Datos reparados: ' + [R.recibidor && R.recibidor + ' recibidores', R.proveedor && R.proveedor + ' proveedores unificados', R.llenos && R.llenos + ' datos llenados desde el catálogo', R.sap && R.sap + ' SAP', R.auditor && R.auditor + ' auditores'].filter(Boolean).join(', ') + '.' : 'Los nombres y datos ya estaban bien.';
+  toast(txt + ' Actualizando Drive…');
+  setTimeout(() => subirDrive(true), 4000);   // rehace el archivo maestro, las semanas y los PDF con los nombres nuevos
+  return R;
+}
+function repararSiToca(){
+  if (S.reparando || !esAdmin() || !S.firstSnap || (lsGet('rc_reparado', 0) || 0) >= REPARACION) return;
+  S.reparando = true;
+  setTimeout(async () => { try { await repararDatos(false); } catch (e) { console.error(e); } finally { S.reparando = false; } }, 6000);
+}
+
 // ---------- ajustes ----------
 async function renombrar(k, viejo, nuevo){
   const campo = k === 'proveedores' ? 'proveedor' : 'operador';
   let n = 0;
   for (const p of activas()) {
     let ch = false;
-    for (const f of p.filas) if (f[campo] === viejo) { f[campo] = nuevo; ch = true; n++; }
+    const kv = k === 'proveedores' ? claveEmp(viejo) : clave(viejo);
+    for (const f of p.filas) if (f[campo] && f[campo] !== nuevo && (f[campo] === viejo || (k === 'proveedores' ? claveEmp(f[campo]) : clave(f[campo])) === kv)) { f[campo] = nuevo; ch = true; n++; }
     if (ch) await savePl(p, true);
   }
   if (k === 'proveedores') for (const a of Object.values(S.art)) if (a.prov === viejo) { putArt(Object.assign({}, a, {prov: nuevo, actualizado: Date.now()})); n++; }
-  if (n) { scheduleSync(); renderFilas(); }
+  if (n) { scheduleSync(); renderFilas(); if (DV.mcp) driveProgramar(20000); }   // Drive se pone al día con el nombre nuevo
   return n;
 }
 function lstHTML(k, sinOrden){
@@ -3090,7 +3185,7 @@ async function dLimpiar(parentId, nuevoId, coincide, conservar){   // conservar:
   } catch {}
 }
 // Sube este número cuando cambie el formato (encabezados, columnas) para rehacer en Drive los archivos ya subidos
-const FORMATO_DRIVE = 4; // 2: "Cant. Cx verificadas" pasa a Cumple/No cumple · 3: el formato trae todo el texto, calidad y notas generales · 4: carpetas por auditor y archivo maestro
+const FORMATO_DRIVE = 5; // 5: nombres unificados y datos completados (reparación) · 2: "Cant. Cx verificadas" pasa a Cumple/No cumple · 3: el formato trae todo el texto, calidad y notas generales · 4: carpetas por auditor y archivo maestro
 async function subirDrive(manual){
   if (!DV.mcp) { renderDrive(); return; }
   if (DV.busy) { DV.again = true; return; }
@@ -3214,6 +3309,8 @@ async function initDrive(){
 function bindDrive(){
   if (!$('#drvCard')) return;
   $('#drvSubir').addEventListener('click', () => subirDrive(true));
+  const bRep = $('#drvReparar');
+  if (bRep) { bRep.hidden = !esAdmin(); bRep.addEventListener('click', async () => { bRep.disabled = true; try { await repararDatos(true); } finally { bRep.disabled = false; } }); setTimeout(() => { bRep.hidden = !esAdmin(); }, 5000); }
   $('#drvAuto').addEventListener('change', e => { DV.auto = e.target.checked; lsSet('rc_driveAuto', DV.auto); if (!DV.auto) clearTimeout(DV.timer); else driveProgramar(3000); toast(DV.auto ? 'Este equipo actualizará Drive solo' : 'Actualización automática apagada'); });
   $('#drvCopiar').addEventListener('click', async () => {
     const inp = $('#drvLinkIn');
