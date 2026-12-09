@@ -3241,7 +3241,7 @@ async function dLimpiar(parentId, nuevoId, coincide, conservar){   // conservar:
 // SOLO los datos que estaban vacíos (recibidor, proveedor, etiqueta, SAP, descripción, categoría, observaciones,
 // auditor). Lo que ya tenía dato no se cambia. Reconoce cada fila por su ID oculto; en archivos viejos sin ID, por
 // fecha + número + auditor (y SAP o etiqueta si hace falta).
-const XLSX_COPIA = t => /\.xlsx$/i.test(t || '') && /maestro|historial|seguimiento de recibo/i.test(t || '');
+const XLSX_COPIA = t => /\.xlsx$/i.test(t || '') && /maestro|historial|seguimiento de recibo/i.test(t || '') && !/pendientes/i.test(t || '');
 function fechaCelda(v){
   if (v == null || v === '') return '';
   if (v instanceof Date) return isNaN(v) ? '' : v.toISOString().slice(0, 10);
@@ -3261,30 +3261,42 @@ async function importarMaestro(buf){
   const wb = new ExcelJS.Workbook(); await wb.xlsx.load(buf);
   const ws = wb.getWorksheet('Registros') || wb.worksheets.find(w => /operador de recibo/i.test(JSON.stringify(w.getRow(1).values || [])));
   if (!ws) throw new Error('El archivo no tiene la hoja «Registros» del archivo maestro');
+  const enc = [], filas = [];
+  ws.getRow(1).eachCell((c, i) => { enc[i - 1] = textoCelda(c.value); });
+  ws.eachRow((row, i) => { if (i === 1) return; const f = []; row.eachCell({includeEmpty: true}, (c, j) => { f[j - 1] = c.value; }); filas.push(f); });
+  return importarFilas(enc, filas);
+}
+// Aplica filas de la hoja «Registros» (de ExcelJS o ya leídas por el puente de Drive): solo llena lo vacío.
+// op.corregir: el maestro vigente se corrigió en Drive → también se cambian datos que ya existían, pero solo en
+// planillas que no se tocaron después de generar ese maestro (así nunca se pisa algo más nuevo).
+async function importarFilas(enc, filasIn, op){
+  op = op || {};
   const col = {};
-  ws.getRow(1).eachCell((c, i) => { const h = clave(textoCelda(c.value)); col[h] = i; });
+  (enc || []).forEach((h, i) => { const k = clave(textoCelda(h)); if (k && !(k in col)) col[k] = i; });
   const C = n => col[clave(n)];
-  if (!C('Fecha') || !C('#')) throw new Error('No encontré las columnas Fecha y # en «Registros»');
+  if (C('Fecha') == null || C('#') == null) throw new Error('No encontré las columnas Fecha y # en «Registros»');
   const todas = filasTodas();
   const porId = new Map(todas.map(r => [r.p.id + '/' + r.f.id, r]));
   const porClave = new Map(); for (const r of todas) { const k = r.fecha + '|' + r.n; const a = porClave.get(k) || []; a.push(r); porClave.set(k, a); }
   const campos = [['Operador de recibo', 'operador'], ['Proveedor', 'proveedor'], ['Etiqueta', 'etiqueta'], ['SAP', 'sap'], ['Descripción', 'descripcion'], ['Categoría', 'categoria'], ['Observaciones', 'obs']];
   const R = {filas: 0, llenos: 0, sinPareja: 0, cambiadas: new Set()};
-  ws.eachRow((row, i) => {
-    if (i === 1) return;
-    const v = n => C(n) ? textoCelda(row.getCell(C(n)).value) : '';
-    let r = C('ID (no borrar)') ? porId.get(v('ID (no borrar)')) : null;
+  for (const row of (filasIn || [])) {
+    if (!row) continue;
+    const v = n => C(n) != null ? textoCelda(row[C(n)]) : '';
+    let r = C('ID (no borrar)') != null ? porId.get(v('ID (no borrar)')) : null;
     if (!r) {
-      const fecha = fechaCelda(C('Fecha') ? row.getCell(C('Fecha')).value : ''), n = parseInt(v('#'), 10);
+      const fecha = fechaCelda(row[C('Fecha')]), n = parseInt(v('#'), 10);
       let cand = porClave.get(fecha + '|' + n) || [];
       if (cand.length > 1 && v('Auditor')) { const a = clave(v('Auditor')); const c2 = cand.filter(x => clave(x.p.auditor && x.p.auditor.nombre) === a); if (c2.length) cand = c2; }
       if (cand.length > 1) { const sap = sapKey(v('SAP')), et = clave(v('Etiqueta')); const c2 = cand.filter(x => (sap && x.f.sap && sapKey(x.f.sap) === sap) || (et && clave(x.f.etiqueta) === et)); if (c2.length) cand = c2; }
       r = cand.length === 1 ? cand[0] : null;
     }
-    if (!r) { if (v('#')) R.sinPareja++; return; }
+    if (!r) { if (v('#')) R.sinPareja++; continue; }
     R.filas++;
     for (const [h, k] of campos) {
-      const nuevo = v(h); if (!nuevo || (r.f[k] || '').trim()) continue;
+      const nuevo = v(h); if (!nuevo) continue;
+      const hay = (r.f[k] || '').trim();
+      if (hay && !(op.corregir && (r.p.actualizado || 0) <= (op.desde || 0) && clave(hay) !== clave(nuevo) && (k !== 'sap' || sapKey(hay) !== sapKey(nuevo)))) continue;
       let val = nuevo;
       if (k === 'proveedor' || k === 'descripcion') val = up(nuevo);
       if (k === 'sap') val = normSap(nuevo);
@@ -3294,12 +3306,12 @@ async function importarMaestro(buf){
     }
     const aud = v('Auditor');
     if (aud && sinAuditor(r.p)) { r.p.auditor = Object.assign({}, r.p.auditor || {}, {nombre: titulo(aud)}); R.llenos++; R.cambiadas.add(r.p); }
-  });
+  }
   for (const p of R.cambiadas) { for (const f of p.filas) if (f.sap && f.descripcion) aprender(f); await savePl(p, true); }
   if (R.cambiadas.size) { scheduleSync(); renderAll(); }
   return R;
 }
-const resumenImport = R => R.llenos ? 'Se llenaron ' + R.llenos + ' datos vacíos en ' + R.cambiadas.size + ' planillas' + (R.sinPareja ? ' (' + R.sinPareja + ' filas no se reconocieron)' : '') + '.' : 'El archivo no traía datos nuevos para llenar' + (R.sinPareja ? ' (' + R.sinPareja + ' filas no se reconocieron)' : '') + '.';
+const resumenImport = R => R.llenos ? 'Se pasaron ' + R.llenos + ' datos en ' + R.cambiadas.size + ' planillas' + (R.sinPareja ? ' (' + R.sinPareja + ' filas no se reconocieron)' : '') + '.' : 'El archivo no traía datos nuevos para llenar' + (R.sinPareja ? ' (' + R.sinPareja + ' filas no se reconocieron)' : '') + '.';
 // Copias del maestro que alguien subió a la carpeta de Drive: se leen, se pasan los datos y la copia va a la papelera.
 async function importarCopiasDrive(){
   const res = {leidas: 0, llenos: 0, fallidas: new Set(), txt: []};
@@ -3336,7 +3348,17 @@ async function subirDrive(manual){
   try {
     // 0) ¿alguien volvió a subir el maestro con datos llenados? se pasan los datos y la copia va a la papelera
     paso('Buscando archivos maestros con datos llenados…');
-    copias = await importarCopiasDrive();
+    try {
+      const pend = await dcall('maestro_pendientes', {});
+      const listos = [];
+      for (const l of (pend && pend.lotes) || []) {
+        try { const R = await importarFilas(l.encabezados, l.filas, l.corregido ? {corregir: true, desde: info.hist && info.hist.subido} : {}); copias.leidas++; copias.llenos += R.llenos; copias.txt.push('«' + l.archivo + '»: ' + resumenImport(R)); listos.push(l.id); }
+        catch (e) { copias.txt.push('No pude usar «' + l.archivo + '»: ' + (e && e.message || e)); }
+      }
+      if (listos.length) await dcall('maestro_pendientes_listo', {ids: listos});
+    } catch (e) { /* el puente todavía no tiene el maestro automático: la app lo hace sola abajo */ }
+    const otras = await importarCopiasDrive();
+    copias.leidas += otras.leidas; copias.llenos += otras.llenos; copias.txt.push(...otras.txt); copias.fallidas = otras.fallidas;
     if (copias.leidas) manual = true;   // el maestro se rehace ya con esos datos
     // 1) carpetas
     if (!info.semanasId) { info.semanasId = await dCarpeta('Semanas', DRIVE.folderId); await dGuardarInfo(); }
@@ -3422,6 +3444,7 @@ async function subirDrive(manual){
       const blob = await xlsParaDrive(todas, {periodo: 'Historial completo · ' + exRango(todas), nombre: 'historial', links});
       const f = await dSubirXlsx(DRIVE.titulo, DRIVE.folderId, blob);
       info.hist = {fileId: f.id, subido: Date.now(), dia: today(), conferencias: todas.length};
+      try { await dcall('maestro_registrar', {id: f.id}); } catch { /* puente sin el maestro automático */ }
       delete info.fileId; delete info.subido; delete info.url; delete info.desde; delete info.conferencias;
       await dGuardarInfo(); hechos++;
       await dLimpiar(DRIVE.folderId, f.id, t => /Historial completo|Archivo maestro/i.test(t), copias.fallidas);

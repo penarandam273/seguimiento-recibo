@@ -42,6 +42,8 @@ const HERRAMIENTAS = {
       const bytes = Utilities.base64Decode(String(i.base64Content || ''));
       f = carpeta.createFile(Utilities.newBlob(bytes, i.contentMimeType || 'application/octet-stream', titulo));
     }
+    // el maestro nuevo que sube la app queda registrado (Maestro.gs): así las copias se reconocen
+    if (carpeta.getId() === RAIZ && titulo === MAESTRO_TITULO) { try { registrarMaestro(f.getId()); } catch (x) { /* sin Maestro.gs */ } }
     return { id: f.getId(), title: f.getName(), viewUrl: f.getUrl() };
   },
 
