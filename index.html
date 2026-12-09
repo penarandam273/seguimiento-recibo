@@ -2556,7 +2556,7 @@ async function xlsHistorico(rowsIn, meta){
 // Unifica los nombres de recibidores, proveedores y auditores, llena el proveedor, la descripción, la categoría
 // y el SAP que falten desde el catálogo de artículos, y vuelve a generar en Drive el archivo maestro, las semanas
 // y los PDF de las planillas. Corre sola una vez cuando Luis entra (REPARACION) y se puede repetir con el botón.
-const REPARACION = 1;
+const REPARACION = 2;   // 2: primer nombre parecido (Glenis) y planillas sin auditor → Luis Arregoces
 const clave = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/ñ/g, 'n')
   .replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 // para proveedores: la razón social (SAS, S.A., LTDA…) no cambia la empresa
@@ -2572,6 +2572,7 @@ function distancia(a, b){
   return prev[b.length];
 }
 const titulo = s => String(s || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('es-CO').replace(/(^|\s)(\S)/g, (m, a, b) => a + b.toLocaleUpperCase('es-CO'));
+const nombrePropio = titulo;   // alias: dentro de subirDrive hay una variable local que se llama «titulo»
 // Busca el nombre "bueno" de un valor dentro de un universo ordenado por prioridad (lista de Ajustes primero,
 // luego los más usados). Igual sin tildes ni mayúsculas → ese; si uno empieza con el otro (nombre cortado) → el
 // más largo; si difiere en 1 letra (o 2 en nombres largos) → ese.
@@ -2585,6 +2586,10 @@ function canonico(v, universo, fk, nLista){
   if (pre.length === 1) return pre[0].x;                                    // nombre cortado → el completo
   const cerca = U.filter(u => u.i < yo && u.k !== k && (d => d === 1 || (d === 2 && k.length >= 15))(distancia(k, u.k)));
   if (cerca.length === 1) return cerca[0].x;                                // error de una letra → el más usado
+  if (!k.includes(' ') && k.length >= 4 && (nLista || 0) > 0) {              // solo el primer nombre (Glenis → Gleynis …)
+    const uno = U.filter(u => u.i < nLista && (d => d <= 1)(distancia(k, u.k.split(' ')[0])));
+    if (uno.length === 1) return uno[0].x;
+  }
   return igual ? igual.x : null;                                            // misma palabra: la forma más usada
 }
 function universoDe(lista, valores){
@@ -2611,6 +2616,9 @@ async function repararDatos(manual){
   for (const p of pls) {
     let ch = false;
     const an = (p.auditor && p.auditor.nombre || '').trim();
+    if (!an && p.filas && p.filas.length) {   // planilla sin auditor: queda a nombre de Luis Arregoces (pedido de Luis)
+      p.auditor = Object.assign({}, p.auditor || {}, {nombre: canonico('Luis Arregoces', audU, clave, 0) || 'Luis Arregoces'}); R.auditor++; ch = true;
+    }
     if (an) { const c = canonico(an, audU, clave, 0) || titulo(an); if (c !== p.auditor.nombre) { p.auditor = Object.assign({}, p.auditor, {nombre: c}); R.auditor++; ch = true; } }
     for (const f of p.filas) {
       if (f.operador) { const c = canonico(f.operador, recU, clave, S.listas.recibidores.length) || f.operador.trim(); if (c !== f.operador) { f.operador = c; R.recibidor++; ch = true; } }
@@ -3384,15 +3392,16 @@ async function subirDrive(manual){
       let destino = info.planillasId;
       if (aud) {
         info.auditores = info.auditores || {};
-        const clave = low(aud).replace(/[^a-z0-9]+/g, ' ').trim();
-        if (!info.auditores[clave] || !info.auditores[clave].id) {
+        const kAud = clave(aud);   // una sola carpeta por persona, sin importar mayúsculas, minúsculas ni tildes
+        if (!info.auditores[kAud]) { const viejo = Object.keys(info.auditores).find(k => clave(k) === kAud && info.auditores[k].id); if (viejo) info.auditores[kAud] = info.auditores[viejo]; }
+        if (!info.auditores[kAud] || !info.auditores[kAud].id) {
           paso('Creando la carpeta de ' + aud + '…');
-          const c = await dcall('crear_carpeta', {title: nombreCarpeta(aud), parentId: info.planillasId});
+          const c = await dcall('crear_carpeta', {title: nombreCarpeta(nombrePropio(aud)), parentId: info.planillasId});
           if (!c.id) throw {code: 'tool_error', message: 'No se pudo crear la carpeta de ' + aud};
-          info.auditores[clave] = {id: c.id, nombre: aud};
+          info.auditores[kAud] = {id: c.id, nombre: nombrePropio(aud)};
           await dGuardarInfo();
         }
-        destino = info.auditores[clave].id;
+        destino = info.auditores[kAud].id;
       }
       const titulo = ('Planilla ' + (pl.fecha || 'sin fecha') + (aud ? ' - ' + aud : '') + ' - ' + filasDe(pl).length + ' conferencias').replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf';
       paso('Subiendo ' + titulo.replace(/\.pdf$/, '') + '…');
