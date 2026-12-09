@@ -508,12 +508,15 @@ details>div{display:flex;flex-direction:column;gap:10px;margin-top:8px}
       <div class="actions">
         <button type="button" class="btn primary" id="drvSubir">Actualizar Drive ahora</button>
         <button type="button" class="btn" id="drvReparar" hidden>Reparar nombres y datos</button>
+        <button type="button" class="btn" id="drvImportar">Subir maestro con datos llenados</button>
+        <input type="file" id="drvImportarIn" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
         <a class="btn" id="drvAbrir" href="https://drive.google.com/drive/folders/1FXRhzXK_yKPMdR3s_E5ScwQgDdN89YL0" target="_blank" rel="noopener">Abrir carpeta</a>
         <a class="btn" id="drvWa" target="_blank" rel="noopener">Enviar por WhatsApp</a>
       </div>
       <div class="drvLink"><input id="drvLinkIn" readonly value="https://drive.google.com/drive/folders/1FXRhzXK_yKPMdR3s_E5ScwQgDdN89YL0" aria-label="Enlace de la carpeta"><button type="button" class="btn sm" id="drvCopiar">Copiar enlace</button></div>
       <div class="drvLinks" id="drvLinks"></div>
       <label class="drvAuto"><input type="checkbox" id="drvAuto"> Actualizar Drive solo, desde este equipo, 2 minutos después de cada cambio</label>
+      <p class="note">¿Llenaste datos que faltaban en el archivo maestro? Súbelo con «Subir maestro con datos llenados», o déjalo en la carpeta de Drive: al actualizar Drive se pasan los datos que estaban vacíos y la copia va a la papelera.</p>
     </section>
     <div class="kpis" id="kpis"></div>
     <section class="card"><h2>Hallazgos</h2><ul class="hall" id="tbHall"></ul></section>
@@ -1691,8 +1694,8 @@ function periodoTxt(rows, fs){
 function indicadores(rows){
   const crits = CRIT.map(c => { let nc = 0, ok = 0, na = 0, vac = 0; for (const r of rows) { const v = r.f[c.k]; if (v === 'nc') nc++; else if (v === 'ok') ok++; else if (v === 'na') na++; else vac++; } return {c, nc, ok, na, vac, ver: ok + nc}; });
   const critTop = crits.filter(x => x.nc).sort((a, b) => b.nc - a.nc)[0] || null;
-  const provs = agrupar(rows, 'proveedor').filter(o => o.nov).sort((a, b) => b.nov - a.nov || a.k.localeCompare(b.k, 'es'));
-  const ops = agrupar(rows, 'operador').filter(o => o.nov).sort((a, b) => b.nov - a.nov);
+  const provs = agrupar(rows, 'proveedor').filter(o => o.nov && o.k !== '(sin dato)').sort((a, b) => b.nov - a.nov || a.k.localeCompare(b.k, 'es'));
+  const ops = agrupar(rows, 'operador').filter(o => o.nov && o.k !== '(sin dato)').sort((a, b) => b.nov - a.nov);
   const cr = rows.filter(r => esCrit(r.f.categoria));
   return {crits, critTop, provTop: provs[0] || null, provs, opTop: ops[0] || null, critN: cr.length, critNov: cr.filter(r => r.e === 'nov').length, cr};
 }
@@ -1711,6 +1714,8 @@ function hallazgos(rows){
   const naTop = I.crits.filter(x => x.na).sort((a, b) => b.na - a.na)[0];
   if (naTop) h.push(naTop.na + ' conferencias quedaron sin verificar en ' + naTop.c.t + ' (N/V)' + (na > naTop.na ? '; en total hay ' + na + ' marcas N/V.' : '.'));
   if (sin) h.push(sin + ' conferencias no tienen ninguna marca de verificación.');
+  const sinProv = rows.filter(r => !r.f.proveedor).length, sinRec = rows.filter(r => !r.f.operador).length;
+  if (sinProv || sinRec) h.push('Faltan datos: ' + [sinRec && sinRec + ' conferencias sin recibidor', sinProv && sinProv + ' sin proveedor'].filter(Boolean).join(' y ') + '. Se pueden llenar en el archivo maestro y volverlo a subir a Drive.');
   h.push('Se registraron ' + fotos + ' fotos de evidencia' + (rows.filter(r => r.f.obs).length ? ' y ' + rows.filter(r => r.f.obs).length + ' observaciones.' : '.'));
   return h;
 }
@@ -2343,12 +2348,13 @@ async function xlsHistorico(rowsIn, meta){
     {header:'#', key:'n', width:5}, {header:'Operador de recibo', key:'op', width:18}, {header:'Proveedor', key:'prov', width:24}, {header:'Etiqueta', key:'eti', width:15},
     {header:'SAP', key:'sap', width:8}, {header:'Descripción', key:'desc', width:30}, {header:'Categoría', key:'cat', width:17}, {header:'Crítico', key:'crit', width:8},
     ...CRIT.map(c => ({header:c.t, key:c.k, width:12})),
-    {header:'Estado', key:'estado', width:13}, {header:'Observaciones', key:'obs', width:34}, {header:'Fotos', key:'fotos', width:7}, {header:'Evidencias', key:'evid', width:40}];
+    {header:'Estado', key:'estado', width:13}, {header:'Observaciones', key:'obs', width:34}, {header:'Fotos', key:'fotos', width:7}, {header:'Evidencias', key:'evid', width:40}, {header:'ID (no borrar)', key:'id', width:30}];
   w1.getColumn('aud').hidden = true;                 // el auditor queda en el archivo, pero oculto
+  w1.getColumn('id').hidden = true;                  // con este ID se reconocen los datos que se llenen en el archivo al volver a subirlo
   const refs = []; let k = 0;
   for (const r of rows) {
     const o = {sem:r.sem, fecha: r.fecha ? new Date(r.fecha + 'T12:00:00') : '', aud: r.p.auditor.nombre || '', n: r.n, op: r.f.operador || '', prov: r.f.proveedor || '',
-      eti: r.f.etiqueta || '', sap: r.f.sap || '', desc: r.f.descripcion || '', cat: r.f.categoria || '', crit: esCrit(r.f.categoria) ? 'Sí' : '', estado: estTxt(r.e), obs: r.f.obs || '', fotos: (r.f.fotos || []).length || 0};
+      eti: r.f.etiqueta || '', sap: r.f.sap || '', desc: r.f.descripcion || '', cat: r.f.categoria || '', crit: esCrit(r.f.categoria) ? 'Sí' : '', estado: estTxt(r.e), obs: r.f.obs || '', fotos: (r.f.fotos || []).length || 0, id: r.p.id + '/' + r.f.id};
     CRIT.forEach(c => o[c.k] = critTxt(c, r.f[c.k]));
     const nf = (r.f.fotos || []).length;
     if (nf) { o.evid = nf === 1 ? 'E' + (k + 1) : 'E' + (k + 1) + ' a E' + (k + nf); (r.f.fotos || []).forEach(fid => { k++; refs.push({k, r, fid}); }); }
@@ -2416,6 +2422,15 @@ async function xlsHistorico(rowsIn, meta){
     w.getColumn('p').numFmt = '0%'; styleHead(w);
   };
   grupo('Por operador', 'operador', 'Operador de recibo', false);
+  // ---- Recibidores: todos los de la lista de Ajustes (también los nuevos sin conferencias todavía)
+  const wr = wb.addWorksheet('Recibidores', {views:[{state:'frozen', ySplit:1}]});
+  wr.columns = [{header:'Recibidor (operador de recibo)', key:'k', width:32}, {header:'En la lista', key:'l', width:11}, {header:'Conferencias', key:'n', width:13}, {header:'Conformes', key:'ok', width:11}, {header:'Con novedad', key:'nov', width:12}, {header:'% conformidad', key:'p', width:14}, {header:'Última conferencia', key:'u', width:16}];
+  const porRec = new Map(agrupar(rows, 'operador').map(o => [o.k, o]));
+  const ultRec = new Map(); for (const r of rows) if (r.f.operador && (!ultRec.has(r.f.operador) || r.fecha > ultRec.get(r.f.operador))) ultRec.set(r.f.operador, r.fecha);
+  const nombresRec = [...new Set([...(S.listas.recibidores || []), ...[...porRec.keys()].filter(k => k !== '(sin dato)')])].sort((a, b) => a.localeCompare(b, 'es'));
+  for (const k of nombresRec) { const o = porRec.get(k) || {n:0, ok:0, nov:0}; const u = ultRec.get(k); wr.addRow({k, l: (S.listas.recibidores || []).includes(k) ? 'Sí' : 'No', n:o.n, ok:o.ok, nov:o.nov, p:(o.ok + o.nov) ? o.ok / (o.ok + o.nov) : null, u: u ? new Date(u + 'T12:00:00') : ''}); }
+  if (porRec.has('(sin dato)')) { const o = porRec.get('(sin dato)'); const fila = wr.addRow({k:'(sin recibidor registrado)', l:'', n:o.n, ok:o.ok, nov:o.nov, p:(o.ok + o.nov) ? o.ok / (o.ok + o.nov) : null}); fila.font = {italic:true, color:{argb:'FF8A94A3'}}; }
+  wr.getColumn('p').numFmt = '0%'; wr.getColumn('u').numFmt = 'dd/mm/yyyy'; styleHead(wr);
   grupo('Por proveedor', 'proveedor', 'Proveedor', true);
   grupo('Por categoría', 'categoria', 'Categoría', true);
 
@@ -3184,6 +3199,90 @@ async function dLimpiar(parentId, nuevoId, coincide, conservar){   // conservar:
     for (const f of (r.files || [])) if (f && f.id && f.id !== nuevoId && !(conservar && conservar.has(f.id)) && f.mimeType !== FOLDER_MIME && coincide(f.title || '')) { try { await dcall('trash_file', {fileId: f.id}); } catch {} }
   } catch {}
 }
+
+// ---------- volver a subir el maestro con datos llenados ----------
+// Lee la hoja «Registros» de un archivo maestro descargado y llenado (en Excel o en el teléfono) y pasa a la app
+// SOLO los datos que estaban vacíos (recibidor, proveedor, etiqueta, SAP, descripción, categoría, observaciones,
+// auditor). Lo que ya tenía dato no se cambia. Reconoce cada fila por su ID oculto; en archivos viejos sin ID, por
+// fecha + número + auditor (y SAP o etiqueta si hace falta).
+const XLSX_COPIA = t => /\.xlsx$/i.test(t || '') && /maestro|historial|seguimiento de recibo/i.test(t || '');
+function fechaCelda(v){
+  if (v == null || v === '') return '';
+  if (v instanceof Date) return isNaN(v) ? '' : v.toISOString().slice(0, 10);
+  if (typeof v === 'number') return new Date(Math.round((v - 25569) * 864e5)).toISOString().slice(0, 10);
+  const t = String(v).trim(); let m;
+  if ((m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/))) return m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
+  if ((m = t.match(/^(\d{4})-(\d{2})-(\d{2})/))) return m[0];
+  return '';
+}
+function textoCelda(v){
+  if (v == null) return '';
+  if (typeof v === 'object') { if (v.richText) return v.richText.map(x => x.text).join(''); if ('result' in v) return textoCelda(v.result); if (v.text) return String(v.text); if (v instanceof Date) return fechaCelda(v); }
+  return String(v).replace(/\s+/g, ' ').trim();
+}
+async function importarMaestro(buf){
+  await lib('xlsx');
+  const wb = new ExcelJS.Workbook(); await wb.xlsx.load(buf);
+  const ws = wb.getWorksheet('Registros') || wb.worksheets.find(w => /operador de recibo/i.test(JSON.stringify(w.getRow(1).values || [])));
+  if (!ws) throw new Error('El archivo no tiene la hoja «Registros» del archivo maestro');
+  const col = {};
+  ws.getRow(1).eachCell((c, i) => { const h = clave(textoCelda(c.value)); col[h] = i; });
+  const C = n => col[clave(n)];
+  if (!C('Fecha') || !C('#')) throw new Error('No encontré las columnas Fecha y # en «Registros»');
+  const todas = filasTodas();
+  const porId = new Map(todas.map(r => [r.p.id + '/' + r.f.id, r]));
+  const porClave = new Map(); for (const r of todas) { const k = r.fecha + '|' + r.n; const a = porClave.get(k) || []; a.push(r); porClave.set(k, a); }
+  const campos = [['Operador de recibo', 'operador'], ['Proveedor', 'proveedor'], ['Etiqueta', 'etiqueta'], ['SAP', 'sap'], ['Descripción', 'descripcion'], ['Categoría', 'categoria'], ['Observaciones', 'obs']];
+  const R = {filas: 0, llenos: 0, sinPareja: 0, cambiadas: new Set()};
+  ws.eachRow((row, i) => {
+    if (i === 1) return;
+    const v = n => C(n) ? textoCelda(row.getCell(C(n)).value) : '';
+    let r = C('ID (no borrar)') ? porId.get(v('ID (no borrar)')) : null;
+    if (!r) {
+      const fecha = fechaCelda(C('Fecha') ? row.getCell(C('Fecha')).value : ''), n = parseInt(v('#'), 10);
+      let cand = porClave.get(fecha + '|' + n) || [];
+      if (cand.length > 1 && v('Auditor')) { const a = clave(v('Auditor')); const c2 = cand.filter(x => clave(x.p.auditor && x.p.auditor.nombre) === a); if (c2.length) cand = c2; }
+      if (cand.length > 1) { const sap = sapKey(v('SAP')), et = clave(v('Etiqueta')); const c2 = cand.filter(x => (sap && x.f.sap && sapKey(x.f.sap) === sap) || (et && clave(x.f.etiqueta) === et)); if (c2.length) cand = c2; }
+      r = cand.length === 1 ? cand[0] : null;
+    }
+    if (!r) { if (v('#')) R.sinPareja++; return; }
+    R.filas++;
+    for (const [h, k] of campos) {
+      const nuevo = v(h); if (!nuevo || (r.f[k] || '').trim()) continue;
+      let val = nuevo;
+      if (k === 'proveedor' || k === 'descripcion') val = up(nuevo);
+      if (k === 'sap') val = normSap(nuevo);
+      if (k === 'operador') val = canonico(nuevo, S.listas.recibidores, clave, S.listas.recibidores.length) || titulo(nuevo);
+      if (k === 'obs') val = corrigeObs(nuevo);
+      r.f[k] = val; R.llenos++; R.cambiadas.add(r.p);
+    }
+    const aud = v('Auditor');
+    if (aud && sinAuditor(r.p)) { r.p.auditor = Object.assign({}, r.p.auditor || {}, {nombre: titulo(aud)}); R.llenos++; R.cambiadas.add(r.p); }
+  });
+  for (const p of R.cambiadas) { for (const f of p.filas) if (f.sap && f.descripcion) aprender(f); await savePl(p, true); }
+  if (R.cambiadas.size) { scheduleSync(); renderAll(); }
+  return R;
+}
+const resumenImport = R => R.llenos ? 'Se llenaron ' + R.llenos + ' datos vacíos en ' + R.cambiadas.size + ' planillas' + (R.sinPareja ? ' (' + R.sinPareja + ' filas no se reconocieron)' : '') + '.' : 'El archivo no traía datos nuevos para llenar' + (R.sinPareja ? ' (' + R.sinPareja + ' filas no se reconocieron)' : '') + '.';
+// Copias del maestro que alguien subió a la carpeta de Drive: se leen, se pasan los datos y la copia va a la papelera.
+async function importarCopiasDrive(){
+  const res = {leidas: 0, llenos: 0, fallidas: new Set(), txt: []};
+  let lista = [];
+  try { lista = (await dcall('search_files', {query: "parentId = '" + DRIVE.folderId + "' and trashed = false", excludeContentSnippets: true, pageSize: 200})).files || []; } catch { return res; }
+  const actual = DV.info && DV.info.hist && DV.info.hist.fileId;
+  for (const f of lista) {
+    if (!f || !f.id || f.id === actual || f.mimeType === FOLDER_MIME || !XLSX_COPIA(f.title)) continue;
+    try {
+      const d = await dcall('leer_foto', {id: f.id});
+      if (!d || !d.existe || !d.base64) { res.fallidas.add(f.id); res.txt.push('No pude leer «' + f.title + '» (¿pesa más de 8 MB?).'); continue; }
+      const bin = atob(d.base64), buf = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+      const R = await importarMaestro(buf.buffer);
+      res.leidas++; res.llenos += R.llenos; res.txt.push('«' + f.title + '»: ' + resumenImport(R));
+      try { await dcall('trash_file', {fileId: f.id}); } catch {}
+    } catch (e) { res.fallidas.add(f.id); res.txt.push('No pude usar «' + f.title + '»: ' + (e && e.message || e)); }
+  }
+  return res;
+}
 // Sube este número cuando cambie el formato (encabezados, columnas) para rehacer en Drive los archivos ya subidos
 const FORMATO_DRIVE = 5; // 5: nombres unificados y datos completados (reparación) · 2: "Cant. Cx verificadas" pasa a Cumple/No cumple · 3: el formato trae todo el texto, calidad y notas generales · 4: carpetas por auditor y archivo maestro
 async function subirDrive(manual){
@@ -3197,7 +3296,12 @@ async function subirDrive(manual){
   if (!info.hist && info.fileId) info.hist = {fileId: info.fileId, subido: info.subido || 0, dia: ''};   // versión anterior: un solo archivo
   let hechos = 0;
   const rehacer = (info.formato || 1) < FORMATO_DRIVE;
+  let copias = {leidas: 0, llenos: 0, fallidas: new Set(), txt: []};
   try {
+    // 0) ¿alguien volvió a subir el maestro con datos llenados? se pasan los datos y la copia va a la papelera
+    paso('Buscando archivos maestros con datos llenados…');
+    copias = await importarCopiasDrive();
+    if (copias.leidas) manual = true;   // el maestro se rehace ya con esos datos
     // 1) carpetas
     if (!info.semanasId) { info.semanasId = await dCarpeta('Semanas', DRIVE.folderId); await dGuardarInfo(); }
     if (!info.fotosId) { info.fotosId = await dCarpeta('Fotos', DRIVE.folderId); await dGuardarInfo(); }
@@ -3283,10 +3387,11 @@ async function subirDrive(manual){
       info.hist = {fileId: f.id, subido: Date.now(), dia: today(), conferencias: todas.length};
       delete info.fileId; delete info.subido; delete info.url; delete info.desde; delete info.conferencias;
       await dGuardarInfo(); hechos++;
-      await dLimpiar(DRIVE.folderId, f.id, t => /Historial completo|Archivo maestro/i.test(t));
+      await dLimpiar(DRIVE.folderId, f.id, t => /Historial completo|Archivo maestro/i.test(t), copias.fallidas);
     }
     if (rehacer) { info.formato = FORMATO_DRIVE; await dGuardarInfo(); }
-    if (manual) toast(hechos ? 'Drive actualizado' : 'Drive ya estaba al día');
+    if (copias.txt.length) { DV.msg = copias.txt.join(' '); DV.msgTipo = copias.fallidas.size ? 'bad' : 'ok'; }
+    if (manual) toast(copias.leidas ? 'Se pasaron los datos del maestro que subiste y Drive quedó actualizado' : hechos ? 'Drive actualizado' : 'Drive ya estaba al día');
   } catch (e) {
     DV.msg = driveErr(e); DV.msgTipo = 'bad'; console.error(e);
   } finally {
@@ -3309,6 +3414,16 @@ async function initDrive(){
 function bindDrive(){
   if (!$('#drvCard')) return;
   $('#drvSubir').addEventListener('click', () => subirDrive(true));
+  $('#drvImportar').addEventListener('click', () => $('#drvImportarIn').click());
+  $('#drvImportarIn').addEventListener('change', async e => {
+    const file = e.target.files && e.target.files[0]; e.target.value = ''; if (!file) return;
+    try {
+      toast('Leyendo «' + file.name + '»…');
+      const R = await importarMaestro(await file.arrayBuffer());
+      toast(resumenImport(R) + (R.llenos && DV.mcp ? ' Actualizando Drive…' : ''));
+      if (R.llenos && DV.mcp) setTimeout(() => subirDrive(true), 3000);
+    } catch (x) { toast('No se pudo leer el archivo: ' + (x && x.message || x)); }
+  });
   const bRep = $('#drvReparar');
   if (bRep) { bRep.hidden = !esAdmin(); bRep.addEventListener('click', async () => { bRep.disabled = true; try { await repararDatos(true); } finally { bRep.disabled = false; } }); setTimeout(() => { bRep.hidden = !esAdmin(); }, 5000); }
   $('#drvAuto').addEventListener('change', e => { DV.auto = e.target.checked; lsSet('rc_driveAuto', DV.auto); if (!DV.auto) clearTimeout(DV.timer); else driveProgramar(3000); toast(DV.auto ? 'Este equipo actualizará Drive solo' : 'Actualización automática apagada'); });
