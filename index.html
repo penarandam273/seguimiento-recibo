@@ -3280,6 +3280,12 @@ async function importarFilas(enc, filasIn, op){
   const porClave = new Map(); for (const r of todas) { const k = r.fecha + '|' + r.n; const a = porClave.get(k) || []; a.push(r); porClave.set(k, a); }
   const campos = [['Operador de recibo', 'operador'], ['Proveedor', 'proveedor'], ['Etiqueta', 'etiqueta'], ['SAP', 'sap'], ['Descripción', 'descripcion'], ['Categoría', 'categoria'], ['Observaciones', 'obs']];
   const R = {filas: 0, llenos: 0, sinPareja: 0, cambiadas: new Set()};
+  // universos de nombres que ya existen: lo que venga en el archivo, escrito como sea, toma el nombre bueno
+  const recU = universoDe(S.listas.recibidores, todas.map(r => r.f.operador));
+  const provU = universoDe([], todas.map(r => r.f.proveedor).concat(Object.values(S.art).map(a => a.prov), S.listas.proveedores));
+  const audU = universoDe([], activas().map(p => p.auditor && p.auditor.nombre)).map(titulo);
+  const catLista = (S.listas.categorias || []).map(c => c && c.n || c).filter(Boolean);
+  const catU = universoDe(catLista, todas.map(r => r.f.categoria));
   for (const row of (filasIn || [])) {
     if (!row) continue;
     const v = n => C(n) != null ? textoCelda(row[C(n)]) : '';
@@ -3298,14 +3304,16 @@ async function importarFilas(enc, filasIn, op){
       const hay = (r.f[k] || '').trim();
       if (hay && !(op.corregir && (r.p.actualizado || 0) <= (op.desde || 0) && clave(hay) !== clave(nuevo) && (k !== 'sap' || sapKey(hay) !== sapKey(nuevo)))) continue;
       let val = nuevo;
-      if (k === 'proveedor' || k === 'descripcion') val = up(nuevo);
+      if (k === 'descripcion') val = up(nuevo);
+      if (k === 'proveedor') val = up(canonico(nuevo, provU, claveEmp, 0) || nuevo);
+      if (k === 'categoria') val = canonico(nuevo, catU, clave, catLista.length) || nuevo;
       if (k === 'sap') val = normSap(nuevo);
-      if (k === 'operador') val = canonico(nuevo, S.listas.recibidores, clave, S.listas.recibidores.length) || titulo(nuevo);
+      if (k === 'operador') val = canonico(nuevo, recU, clave, S.listas.recibidores.length) || titulo(nuevo);
       if (k === 'obs') val = corrigeObs(nuevo);
       r.f[k] = val; R.llenos++; R.cambiadas.add(r.p);
     }
     const aud = v('Auditor');
-    if (aud && sinAuditor(r.p)) { r.p.auditor = Object.assign({}, r.p.auditor || {}, {nombre: titulo(aud)}); R.llenos++; R.cambiadas.add(r.p); }
+    if (aud && sinAuditor(r.p)) { r.p.auditor = Object.assign({}, r.p.auditor || {}, {nombre: canonico(aud, audU, clave, 0) || titulo(aud)}); R.llenos++; R.cambiadas.add(r.p); }
   }
   for (const p of R.cambiadas) { for (const f of p.filas) if (f.sap && f.descripcion) aprender(f); await savePl(p, true); }
   if (R.cambiadas.size) { scheduleSync(); renderAll(); }
@@ -3469,6 +3477,12 @@ async function initDrive(){
   }
   renderDrive();
   // ponerse al día con cambios hechos en otros equipos (y con el historial del día)
+  // Maestro automático: cada 5 minutos, si el puente guardó una copia del maestro o una corrección hecha en
+  // Drive, este equipo (el de Luis, o uno con «Actualizar Drive solo») la aplica y rehace el maestro.
+  setInterval(async () => {
+    if (!DV.mcp || DV.busy || document.visibilityState === 'hidden' || !(DV.auto || esAdmin())) return;
+    try { const e = await dcall('maestro_estado', {}); if (e && e.pendientes > 0) subirDrive(true); } catch { /* puente viejo: no hace nada */ }
+  }, 300000);
   setTimeout(() => { if (DV.auto && DV.info) { const h = DV.info.hist; if (ultimoCambio() > Math.max(h ? h.subido || 0 : 0, ...Object.values(DV.info.semanas || {}).map(x => x.subido || 0), 0) + 1000) driveProgramar(15000); } }, 8000);
 }
 function bindDrive(){
