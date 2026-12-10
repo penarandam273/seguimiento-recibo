@@ -517,6 +517,7 @@ details>div{display:flex;flex-direction:column;gap:10px;margin-top:8px}
       <div class="drvLinks" id="drvLinks"></div>
       <label class="drvAuto"><input type="checkbox" id="drvAuto"> Actualizar Drive solo, desde este equipo, 2 minutos después de cada cambio</label>
       <p class="note">¿Llenaste datos que faltaban en el archivo maestro? Súbelo con «Subir maestro con datos llenados», o déjalo en la carpeta de Drive: al actualizar Drive se pasan los datos que estaban vacíos y la copia va a la papelera.</p>
+      <p class="note" id="avisoTxt">Aviso por WhatsApp de novedades: revisando…</p>
     </section>
     <div class="kpis" id="kpis"></div>
     <section class="card"><h2>Hallazgos</h2><ul class="hall" id="tbHall"></ul></section>
@@ -3483,7 +3484,56 @@ async function initDrive(){
     if (!DV.mcp || DV.busy || document.visibilityState === 'hidden' || !(DV.auto || esAdmin())) return;
     try { const e = await dcall('maestro_estado', {}); if (e && e.pendientes > 0) subirDrive(true); } catch { /* puente viejo: no hace nada */ }
   }, 300000);
+  avisoIniciar();
   setTimeout(() => { if (DV.auto && DV.info) { const h = DV.info.hist; if (ultimoCambio() > Math.max(h ? h.subido || 0 : 0, ...Object.values(DV.info.semanas || {}).map(x => x.subido || 0), 0) + 1000) driveProgramar(15000); } }, 8000);
+}
+// ---------- Aviso por WhatsApp: cada conferencia que queda «Con novedad» avisa una vez ----------
+// La app manda los datos al puente de Drive y el puente envía el WhatsApp (el número y la clave viven solo allá).
+// Espera 1 minuto sin cambios en la fila para que el aviso lleve la observación completa.
+// Solo conferencias de los últimos 3 días: así un equipo nuevo no avisa todo el historial.
+const AV = {hechos: new Set(lsGet('rc_avisados', null) || []), base: lsGet('rc_avisados', null) == null, vistas: new Map(), conf: null, revisado: 0, busy: false};
+const avisoGuardar = () => lsSet('rc_avisados', [...AV.hechos].slice(-600));
+function avisoPintar(){
+  const el = $('#avisoTxt'); if (!el) return;
+  el.textContent = AV.conf == null ? 'Aviso por WhatsApp de novedades: revisando…'
+    : AV.conf.configurado ? 'Aviso por WhatsApp de novedades: activo (' + AV.conf.destinos + (AV.conf.destinos === 1 ? ' número' : ' números') + '). Cada conferencia con novedad avisa una vez, 1 minuto después de guardarla.'
+    : 'Aviso por WhatsApp de novedades: falta poner el número y la clave de CallMeBot en el puente de Drive.';
+}
+async function avisoRevisar(){
+  if (!DV.mcp || AV.busy || !S.pl || !S.pl.size) return;
+  AV.busy = true;
+  try {
+    if (AV.conf == null || Date.now() - AV.revisado > 1800000) {
+      try { AV.conf = await dcall('aviso_estado', {}); } catch { AV.conf = {configurado: false, destinos: 0}; }
+      AV.revisado = Date.now(); avisoPintar();
+    }
+    const desde = (() => { const d = new Date(); d.setDate(d.getDate() - 3); return d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate()); })();
+    const nov = filasTodas().filter(r => r.e === 'nov');
+    if (AV.base) { nov.forEach(r => AV.hechos.add(r.p.id + '/' + r.f.id)); AV.base = false; avisoGuardar(); return; }   // primera vez en este equipo: lo viejo no avisa
+    if (!AV.conf || !AV.conf.configurado) return;
+    for (const r of nov) {
+      const k = r.p.id + '/' + r.f.id;
+      if (AV.hechos.has(k) || (r.fecha || '') < desde) continue;
+      const firma = JSON.stringify([CRIT.map(c => r.f[c.k] || ''), r.f.obs || '', r.f.descripcion || '', r.f.proveedor || '']);
+      const v = AV.vistas.get(k);
+      if (!v || v.firma !== firma) { AV.vistas.set(k, {firma, t: Date.now()}); continue; }
+      if (Date.now() - v.t < 60000) continue;
+      const datos = {clave: k, fecha: fmtDs(r.fecha), numero: r.n, auditor: r.p.auditor && r.p.auditor.nombre || '', proveedor: r.f.proveedor || '', sap: r.f.sap || '',
+        descripcion: r.f.descripcion || '', etiqueta: r.f.etiqueta || '', recibidor: r.f.operador || '', obs: r.f.obs || '',
+        criterios: CRIT.filter(c => r.f[c.k] === 'nc').map(c => c.t + (c.b === 'Diferencia' ? ' con diferencia' : ''))};
+      try {
+        const res = await dcall('aviso_novedad', datos);
+        if (res && (res.enviado || res.repetido)) { AV.hechos.add(k); AV.vistas.delete(k); avisoGuardar(); }
+        else if (res && res.configurado === false) { AV.conf = res; avisoPintar(); break; }
+      } catch { break; }   // sin conexión: se intenta en la próxima vuelta
+    }
+  } finally { AV.busy = false; }
+}
+function avisoIniciar(){
+  avisoPintar();
+  if (!DV.mcp) { const el = $('#avisoTxt'); if (el) el.textContent = 'Aviso por WhatsApp de novedades: se activa cuando este equipo tiene la nube y Drive conectados.'; return; }
+  setTimeout(avisoRevisar, 5000);
+  setInterval(() => { if (document.visibilityState !== 'hidden') avisoRevisar(); }, 20000);
 }
 function bindDrive(){
   if (!$('#drvCard')) return;
