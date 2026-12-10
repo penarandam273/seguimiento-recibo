@@ -3273,9 +3273,11 @@ async function importarMaestro(buf){
 async function importarFilas(enc, filasIn, op){
   op = op || {};
   const col = {};
-  (enc || []).forEach((h, i) => { const k = clave(textoCelda(h)); if (k && !(k in col)) col[k] = i; });
-  const C = n => col[clave(n)];
-  if (C('Fecha') == null || C('#') == null) throw new Error('No encontré las columnas Fecha y # en «Registros»');
+  // «#» no tiene letras: se compara tal cual (clave() lo dejaría vacío)
+  const ck = s => { const t = textoCelda(s); return clave(t) || t.trim(); };
+  (enc || []).forEach((h, i) => { const k = ck(h); if (k && !(k in col)) col[k] = i; });
+  const C = n => col[ck(n)];
+  if (C('ID (no borrar)') == null && (C('Fecha') == null || C('#') == null)) throw new Error('No encontré las columnas Fecha y # en «Registros»');
   const todas = filasTodas();
   const porId = new Map(todas.map(r => [r.p.id + '/' + r.f.id, r]));
   const porClave = new Map(); for (const r of todas) { const k = r.fecha + '|' + r.n; const a = porClave.get(k) || []; a.push(r); porClave.set(k, a); }
