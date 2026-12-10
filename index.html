@@ -1075,10 +1075,16 @@ async function fotoSrc(fid, pl){
   }
   return null;
 }
+// Las miniaturas del maestro se guardan en el equipo: al rehacerlo no se vuelven a bajar las fotos de Drive una por una.
+const MINI_CACHE = 'rc-miniaturas-v1';
 async function fotoData(fid, pl, max){
+  const mini = max <= 300 && typeof caches !== 'undefined', url = 'https://miniaturas.local/' + encodeURIComponent(fid) + '/' + max;
+  if (mini) { try { const c = await caches.open(MINI_CACHE), r = await c.match(url); if (r) return await r.json(); } catch {} }
   const src = await fotoSrc(fid, pl);
   if (!src) return null;
-  try { return await drawScaled(src, max, 0.8, false); } catch { return null; }
+  let d; try { d = await drawScaled(src, max, 0.8, false); } catch { return null; }
+  if (mini && d) { try { const c = await caches.open(MINI_CACHE); await c.put(url, new Response(JSON.stringify(d), {headers: {'Content-Type': 'application/json'}})); } catch {} }
+  return d;
 }
 
 // ---------- nube: db + assets ----------
