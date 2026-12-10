@@ -3353,7 +3353,7 @@ const FORMATO_DRIVE = 5; // 5: nombres unificados y datos completados (reparaci�
 async function subirDrive(manual){
   if (!DV.mcp) { renderDrive(); return; }
   if (DV.busy) { DV.again = true; return; }
-  const todas = filasTodas();
+  let todas = filasTodas();
   if (!todas.length) { DV.msg = 'No hay conferencias para subir.'; DV.msgTipo = 'bad'; renderDrive(); return; }
   DV.busy = true; DV.msg = ''; DV.paso = 'Preparando…'; renderDrive();
   const paso = t => { DV.paso = t; renderDrive(); };
@@ -3376,7 +3376,7 @@ async function subirDrive(manual){
     } catch (e) { /* el puente todavía no tiene el maestro automático: la app lo hace sola abajo */ }
     const otras = await importarCopiasDrive();
     copias.leidas += otras.leidas; copias.llenos += otras.llenos; copias.txt.push(...otras.txt); copias.fallidas = otras.fallidas;
-    if (copias.leidas) manual = true;   // el maestro se rehace ya con esos datos
+    if (copias.leidas) { manual = true; todas = filasTodas(); }   // el maestro se rehace ya con esos datos (filas al día)
     // 1) carpetas
     if (!info.semanasId) { info.semanasId = await dCarpeta('Semanas', DRIVE.folderId); await dGuardarInfo(); }
     if (!info.fotosId) { info.fotosId = await dCarpeta('Fotos', DRIVE.folderId); await dGuardarInfo(); }
