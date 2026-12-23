@@ -497,6 +497,7 @@ details>div{display:flex;flex-direction:column;gap:10px;margin-top:8px}
       <div class="exAtajos" id="ppAtajos"><button type="button" class="btn sm" data-r="hoy">Hoy</button><button type="button" class="btn sm" data-r="ayer">Ayer</button><button type="button" class="btn sm" data-r="sem">Esta semana</button><button type="button" class="btn sm" data-r="semAnt">Semana pasada</button><button type="button" class="btn sm" data-r="mes">Este mes</button></div>
       <div class="g2"><label class="fld"><span>Desde</span><input type="date" id="ppDesde"></label><label class="fld"><span>Hasta</span><input type="date" id="ppHasta"></label></div>
       <div class="tbl exTabla" id="ppLista"></div>
+      <div id="ppDrive"></div>
       <label class="drvAuto" style="margin-top:8px"><input type="checkbox" id="ppFotos"> Incluir las fotos de evidencia (van después de cada planilla)</label>
       <p class="note exRes" id="ppRes"></p>
       <div class="actions"><button type="button" class="btn primary" id="ppPdf">Descargar PDF para imprimir</button></div>
@@ -778,10 +779,12 @@ const DEF_LISTAS = {
     'Polar', 'Pollo Food', 'Procolfood', 'Productos Naturales', 'Tecnoquímicas', 'Triana Food', 'Un Solo Proveedor'],
   categorias: ['Grano', 'Café', 'Cerveza', 'Alimento para gato', 'Comida perro', 'Toallas higiénicas', 'Paños limpiadores', 'Detergente', 'Sal', 'Arroz'].map(n => ({n, c:true}))
 };
+// Las librerías vienen DENTRO de la app (carpeta libs/): así el PDF y el Excel salen sin señal y en redes que bloquean el CDN.
+// Si la copia de adentro faltara, se intenta el CDN.
 const LIBS = {
-  xlsx: ['https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js'],
-  pdf:  ['https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
-         'https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js']
+  xlsx: [['libs/exceljs.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js']],
+  pdf:  [['libs/jspdf.umd.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'],
+         ['libs/jspdf.plugin.autotable.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js']]
 };
 
 // ---------- utilidades ----------
@@ -2053,7 +2056,10 @@ function loadScript(src){ return new Promise((res, rej) => { const s = document.
 function lib(name){
   if (name === 'xlsx' && window.ExcelJS) return Promise.resolve();
   if (name === 'pdf' && window.jspdf && window.jspdf.jsPDF && window.jspdf.jsPDF.API && window.jspdf.jsPDF.API.autoTable) return Promise.resolve();
-  if (!libState[name]) libState[name] = LIBS[name].reduce((p, src) => p.then(() => loadScript(src)), Promise.resolve()).catch(e => { libState[name] = null; throw e; });
+  // cada librería: primero la copia de adentro, si no, el CDN
+  const una = (alts) => alts.reduce((p, src) => p.catch(() => loadScript(src)), Promise.reject(new Error('inicio')))
+    .catch(() => { throw new Error('No se pudo preparar ' + (name === 'pdf' ? 'el PDF' : 'el Excel') + ': falta la librería ' + alts[0].split('/').pop() + '. Actualiza la app.'); });
+  if (!libState[name]) libState[name] = LIBS[name].reduce((p, alts) => p.then(() => una(alts)), Promise.resolve()).catch(e => { libState[name] = null; throw e; });
   return libState[name];
 }
 async function guardar(filename, blob){
@@ -2189,7 +2195,13 @@ function renderPP(){
     ? '<table class="t"><thead><tr><th class="ck"><span class="vh">Imprimir</span></th><th>Fecha</th><th>Auditor</th><th>Conferencias</th><th>Fotos</th></tr></thead><tbody>' +
       lista.map(p => { const on = !PP.quitar.has(p.id), fs = filasDe(p), nf = fs.reduce((t, f) => t + (f.fotos || []).length, 0);
         return '<tr class="click' + (on ? ' on' : '') + '" data-id="' + esc(p.id) + '"><td class="ck"><input type="checkbox" aria-label="Imprimir planilla" ' + (on ? 'checked' : '') + ' tabindex="-1"></td><td>' + esc(fmtD(p.fecha)) + '</td><td>' + esc((p.auditor && p.auditor.nombre || '').trim() || 'Sin auditor') + '</td><td>' + fs.length + '</td><td>' + nf + '</td></tr>'; }).join('') + '</tbody></table>'
-    : '<p class="note" style="padding:10px">No hay planillas con conferencias entre esas fechas.</p>';
+    : '<p class="note" style="padding:10px">No hay planillas con conferencias de esas fechas en este equipo.' + (S.db ? ' Si se hicieron en otro celular y no aparecen, revisa en Ajustes que este equipo esté conectado a la nube del equipo.' : ' Este equipo no está conectado a la nube del equipo (Ajustes): solo ve las planillas hechas aquí.') + '</p>';
+  // copias ya subidas a Drive de esas fechas: se pueden abrir o descargar aunque la planilla no esté en este equipo
+  const inf = (typeof DV !== 'undefined' && DV.info) || {}, a0 = PP.desde <= PP.hasta ? PP.desde : PP.hasta, a1 = PP.desde <= PP.hasta ? PP.hasta : PP.desde;
+  const enDrive = Object.entries(inf.planillas || {}).filter(([, x]) => x && x.fileId && x.fecha && x.fecha >= a0 && x.fecha <= a1).sort((x, y) => x[1].fecha.localeCompare(y[1].fecha));
+  const nom = id => { const p = S.pl.get(id); return p ? ((p.auditor && p.auditor.nombre || '').trim() || 'Sin auditor') : ''; };
+  $('#ppDrive').innerHTML = enDrive.length ? '<p class="note" style="margin:8px 0 4px">Copias en Drive de esas fechas (PDF listo, se abre o se descarga desde Drive):</p>' +
+    enDrive.map(([id, x]) => '<div class="lk"><span><b>' + esc(fmtD(x.fecha)) + '</b><small>' + esc([nom(id), x.conFotos ? 'con evidencias' : 'sin fotos'].filter(Boolean).join(' · ')) + '</small></span><span class="acc"><a class="btn sm" href="https://drive.google.com/file/d/' + esc(x.fileId) + '/view" target="_blank" rel="noopener">Abrir en Drive</a></span></div>').join('') : '';
   const sel = lista.filter(p => !PP.quitar.has(p.id)), nc = sel.reduce((t, p) => t + filasDe(p).length, 0);
   $('#ppRes').textContent = sel.length ? 'Se imprimen ' + sel.length + (sel.length === 1 ? ' planilla' : ' planillas') + ' con ' + nc + (nc === 1 ? ' conferencia' : ' conferencias') + '.' : (lista.length ? 'Marca al menos una planilla.' : '');
   $('#ppPdf').disabled = !sel.length;
@@ -3195,6 +3207,7 @@ function renderDrive(){
   $('#drvLinks').innerHTML = '<p class="note" style="margin:0">Comparte con el equipo estos enlaces de carpeta: no cambian aunque los archivos se actualicen.</p>' +
     L.map((x, i) => '<div class="lk"><span><b>' + esc(x.t) + '</b><small>' + esc(x.d) + '</small></span><span class="acc"><a class="btn sm" href="' + esc(x.url) + '" target="_blank" rel="noopener">Abrir</a><button type="button" class="btn sm" data-lk="' + i + '">Copiar</button></span></div>').join('');
   $('#drvWa').href = 'https://wa.me/?text=' + encodeURIComponent('Seguimiento de Recibo – conferencias de recibo actualizadas (' + horaTxt(Date.now()) + ').\n' + L.map(x => '• ' + x.t + ': ' + x.url).join('\n'));
+  try { renderPP(); } catch {}   // las copias en Drive salen también en «Planillas para imprimir»
 }
 function driveLinks(){
   const inf = DV.info || {}, carpeta = id => 'https://drive.google.com/drive/folders/' + id;

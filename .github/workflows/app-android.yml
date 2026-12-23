@@ -11,6 +11,7 @@ on:
     paths:
       - 'index.html'
       - 'entorno.js'
+      - 'libs/**'
       - 'android/**'
       - '.github/workflows/app-android.yml'
   workflow_dispatch:
@@ -65,18 +66,10 @@ jobs:
       - name: Meter la pagina dentro de la app (funciona sin senal)
         run: |
           W=android/app/src/main/assets/web
-          mkdir -p "$W/lib"
-          cp index.html entorno.js "$W/"
-          # Las librerias de PDF y Excel van dentro de la app para que exporte sin internet
-          curl -sSfL -o "$W/lib/exceljs.min.js" https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js
-          curl -sSfL -o "$W/lib/jspdf.umd.min.js" https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js
-          curl -sSfL -o "$W/lib/jspdf.plugin.autotable.min.js" https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js
-          sed -i \
-            -e 's#https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js#lib/exceljs.min.js#' \
-            -e 's#https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js#lib/jspdf.umd.min.js#' \
-            -e 's#https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js#lib/jspdf.plugin.autotable.min.js#' \
-            "$W/index.html"
-          grep -c "lib/jspdf" "$W/index.html"
+          mkdir -p "$W"
+          # la pagina y las librerias de PDF y Excel (carpeta libs/ del repositorio) van dentro de la app: exporta sin internet
+          cp index.html entorno.js "$W/" && cp -r libs "$W/"
+          ls -la "$W/libs"
 
       - name: Compilar
         env:
